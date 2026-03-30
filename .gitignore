@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env
+
+# Build and Distribution
+build/
+dist/
+*.spec
+*.deb
+z-sort_*_amd64/
+
+# Logs and Configs
+*.log
+.zsort_config.json
+.filesorter_config.json
+.zsort.log
+.filesorter.log
+
+# Mac OS
+.DS_Store

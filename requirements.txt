@@ -1,0 +1,4 @@
+watchdog>=2.1.9
+pystray>=0.19.5
+Pillow>=9.0.0
+plyer>=2.1.0
