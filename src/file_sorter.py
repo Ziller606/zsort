@@ -74,9 +74,10 @@ class _EventHandler(FileSystemEventHandler):
 class FileSorter:
     """Watches a directory and moves files into subfolders by type.
 
-    Uses a background thread to check for file stability (non-blocking).
+    Supports both automatic and manual sorting modes.
     Includes protection against moving active downloads.
     Supports sorting entire folders based on their dominant content type.
+    Supports custom destination folders per category.
     """
 
     MIN_WAIT_SECONDS = 5
@@ -92,6 +93,9 @@ class FileSorter:
         exclude_patterns: Optional[List[str]] = None,
         sort_folders: bool = True,
         notifications_enabled: bool = True,
+        auto_sort: bool = False,
+        destination_folders: Optional[Dict[str, Optional[str]]] = None,
+        learned_extensions: Optional[Dict[str, str]] = None,
     ) -> None:
         self.directory = directory
         self.extension_map = extension_map
@@ -99,6 +103,9 @@ class FileSorter:
         self.exclude_patterns = exclude_patterns or []
         self.sort_folders = sort_folders
         self.notifications_enabled = notifications_enabled
+        self.auto_sort = auto_sort
+        self.destination_folders = destination_folders or {}
+        self.learned_extensions = learned_extensions or {}
         self._observer: Optional[Observer] = None
         
         self._paused = False
@@ -106,14 +113,22 @@ class FileSorter:
         
         self._pending_files: Dict[Path, Tuple[int, float, float]] = {}
         self._pending_folders: Dict[Path, Tuple[float, float]] = {}
+        self._ready_files: Dict[Path, str] = {}  # Files ready to sort: path -> category
+        self._ready_folders: Dict[Path, str] = {}  # Folders ready to sort
         self._pending_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
+        
+        self._new_files_since_notify: int = 0
+        self._last_notify_time: float = 0
+        self._notify_batch_delay: float = 5.0
         
         self.on_move_complete: Optional[Callable[[str, str, bool], None]] = None
         self.on_file_skipped: Optional[Callable[[Path, str], None]] = None
         self.on_status_change: Optional[Callable[[str], None]] = None
         self.on_notification: Optional[Callable[[str, str], None]] = None
+        self.on_files_ready: Optional[Callable[[int], None]] = None
+        self.on_unknown_file: Optional[Callable[[Path, str], None]] = None
 
     def start(self) -> None:
         """Start watching the directory and the stability monitor thread."""
@@ -361,10 +376,10 @@ class FileSorter:
         return max(category_sizes, key=category_sizes.get)
 
     def _monitor_pending(self) -> None:
-        """Background loop that checks for file/folder stability and moves them."""
+        """Background loop that checks for file/folder stability."""
         while not self._stop_event.is_set():
-            files_to_move = []
-            folders_to_move = []
+            files_ready = []
+            folders_ready = []
             
             if self.paused:
                 time.sleep(1)
@@ -394,7 +409,7 @@ class FileSorter:
                         if size_stable and mtime_stable:
                             wait_time = self._calculate_wait_time(current_size)
                             if current_time - tracked_since >= wait_time:
-                                files_to_move.append(path)
+                                files_ready.append(path)
                                 del self._pending_files[path]
                         else:
                             self._pending_files[path] = (current_size, current_mtime, current_time)
@@ -415,39 +430,149 @@ class FileSorter:
                         
                         if current_mtime == last_mtime:
                             if current_time - tracked_since >= self.FOLDER_WAIT_SECONDS:
-                                folders_to_move.append(path)
+                                folders_ready.append(path)
                                 del self._pending_folders[path]
                         else:
                             self._pending_folders[path] = (current_mtime, current_time)
                     except (FileNotFoundError, PermissionError):
                         del self._pending_folders[path]
             
-            for path in files_to_move:
-                self._process_move(path)
+            for path in files_ready:
+                category = self._get_category_for_file(path)
+                if self.auto_sort:
+                    self._process_move(path, category)
+                else:
+                    with self._pending_lock:
+                        self._ready_files[path] = category
+                        self._new_files_since_notify += 1
+                    if category == 'Unknown' and self.on_unknown_file:
+                        self.on_unknown_file(path, path.suffix)
             
-            for path in folders_to_move:
-                self._process_folder_move(path)
-                
+            for path in folders_ready:
+                category = self._analyze_folder_content(path)
+                if self.auto_sort:
+                    self._process_folder_move(path, category)
+                else:
+                    with self._pending_lock:
+                        self._ready_folders[path] = category
+                        self._new_files_since_notify += 1
+            
+            self._check_batch_notification()
             time.sleep(0.5)
 
-    def _process_move(self, file_path: Path) -> None:
-        """Perform the actual move operation."""
+    def _get_category_for_file(self, file_path: Path) -> str:
+        """Determine the category for a file."""
         ext = file_path.suffix.lower().lstrip('.')
-        target_category = 'Unknown'
+        
+        if ext in self.learned_extensions:
+            return self.learned_extensions[ext]
         
         for category, extensions in self.extension_map.items():
             if ext in extensions:
-                target_category = category
-                break
+                return category
+        return 'Unknown'
+
+    def _check_batch_notification(self) -> None:
+        """Send batched notification if enough time has passed."""
+        current_time = time.time()
+        with self._pending_lock:
+            if self._new_files_since_notify > 0:
+                if current_time - self._last_notify_time >= self._notify_batch_delay:
+                    count = self._new_files_since_notify
+                    self._new_files_since_notify = 0
+                    self._last_notify_time = current_time
+                    
+                    if self.on_files_ready:
+                        self.on_files_ready(count)
+                    
+                    if not self.auto_sort and self.notifications_enabled and self.on_notification:
+                        if count == 1:
+                            self.on_notification("File Ready", "1 file ready to sort")
+                        else:
+                            self.on_notification("Files Ready", f"{count} files ready to sort")
+
+    def get_ready_items(self) -> Tuple[Dict[Path, str], Dict[Path, str]]:
+        """Get all files and folders that are ready to sort."""
+        with self._pending_lock:
+            return dict(self._ready_files), dict(self._ready_folders)
+
+    def get_ready_count(self) -> int:
+        """Get count of items ready to sort."""
+        with self._pending_lock:
+            return len(self._ready_files) + len(self._ready_folders)
+
+    def sort_specific_item(self, path: Path, category: str) -> bool:
+        """Sort a specific item to a specific category."""
+        with self._pending_lock:
+            if path in self._ready_files:
+                del self._ready_files[path]
+            elif path in self._ready_folders:
+                del self._ready_folders[path]
+            else:
+                return False
         
-        dest_dir = self.directory / target_category
+        if path.is_dir():
+            self._process_folder_move(path, category)
+        else:
+            self._process_move(path, category)
+        return True
+
+    def skip_item(self, path: Path) -> bool:
+        """Remove an item from the ready queue without sorting."""
+        with self._pending_lock:
+            if path in self._ready_files:
+                del self._ready_files[path]
+                return True
+            elif path in self._ready_folders:
+                del self._ready_folders[path]
+                return True
+        return False
+
+    def sort_all_ready(self) -> int:
+        """Sort all ready items. Returns count of items sorted."""
+        with self._pending_lock:
+            files = dict(self._ready_files)
+            folders = dict(self._ready_folders)
+            self._ready_files.clear()
+            self._ready_folders.clear()
+        
+        count = 0
+        for path, category in files.items():
+            if path.exists():
+                self._process_move(path, category)
+                count += 1
+        
+        for path, category in folders.items():
+            if path.exists():
+                self._process_folder_move(path, category)
+                count += 1
+        
+        return count
+
+    def learn_extension(self, ext: str, category: str) -> None:
+        """Teach the sorter where to put a specific extension."""
+        ext = ext.lower().lstrip('.')
+        self.learned_extensions[ext] = category
+
+    def _get_destination_for_category(self, category: str) -> Path:
+        """Get the destination folder for a category."""
+        custom_dest = self.destination_folders.get(category)
+        if custom_dest:
+            return Path(custom_dest)
+        return self.directory / category
+
+    def _process_move(self, file_path: Path, target_category: Optional[str] = None) -> None:
+        """Perform the actual move operation."""
+        if target_category is None:
+            target_category = self._get_category_for_file(file_path)
+        
+        dest_dir = self._get_destination_for_category(target_category)
         dest_dir.mkdir(parents=True, exist_ok=True)
         
         dest_path = dest_dir / file_path.name
         
-        # Handle naming conflicts
         if dest_path.exists():
-            logger.warning(f"Duplicate Hunter: Filename contact detected for '{file_path.name}'. Renaming to avoid overwrite.")
+            logger.warning(f"Duplicate Hunter: Filename conflict for '{file_path.name}'. Renaming.")
             base = dest_path.stem
             ext_full = dest_path.suffix
             counter = 1
@@ -457,7 +582,8 @@ class FileSorter:
 
         try:
             shutil.move(str(file_path), str(dest_path))
-            logger.info(f"Moved: {file_path.name} -> {target_category}/")
+            dest_display = str(dest_dir) if dest_dir != self.directory / target_category else f"{target_category}/"
+            logger.info(f"Moved: {file_path.name} -> {dest_display}")
             
             if self.on_move_complete:
                 try:
@@ -465,16 +591,17 @@ class FileSorter:
                 except TypeError:
                     self.on_move_complete()
             
-            if self.notifications_enabled and self.on_notification:
-                self.on_notification("File Sorted", f"{file_path.name} → {target_category}/")
+            if self.auto_sort and self.notifications_enabled and self.on_notification:
+                self.on_notification("File Sorted", f"{file_path.name} → {dest_display}")
         except Exception as e:
             logger.error(f"Failed to move {file_path.name}: {e}")
 
-    def _process_folder_move(self, folder_path: Path) -> None:
-        """Analyze folder contents and move the entire folder to appropriate category."""
-        target_category = self._analyze_folder_content(folder_path)
+    def _process_folder_move(self, folder_path: Path, target_category: Optional[str] = None) -> None:
+        """Move the entire folder to appropriate category."""
+        if target_category is None:
+            target_category = self._analyze_folder_content(folder_path)
         
-        dest_dir = self.directory / target_category
+        dest_dir = self._get_destination_for_category(target_category)
         dest_dir.mkdir(parents=True, exist_ok=True)
         
         dest_path = dest_dir / folder_path.name
@@ -490,7 +617,8 @@ class FileSorter:
         try:
             shutil.move(str(folder_path), str(dest_path))
             file_count = sum(1 for _ in dest_path.rglob('*') if _.is_file())
-            logger.info(f"Moved folder: {folder_path.name}/ ({file_count} files) -> {target_category}/")
+            dest_display = str(dest_dir) if dest_dir != self.directory / target_category else f"{target_category}/"
+            logger.info(f"Moved folder: {folder_path.name}/ ({file_count} files) -> {dest_display}")
             
             if self.on_move_complete:
                 try:
@@ -498,8 +626,8 @@ class FileSorter:
                 except TypeError:
                     self.on_move_complete()
             
-            if self.notifications_enabled and self.on_notification:
-                self.on_notification("Folder Sorted", f"{folder_path.name}/ ({file_count} files) → {target_category}/")
+            if self.auto_sort and self.notifications_enabled and self.on_notification:
+                self.on_notification("Folder Sorted", f"{folder_path.name}/ ({file_count} files) → {dest_display}")
         except Exception as e:
             logger.error(f"Failed to move folder {folder_path.name}: {e}")
 

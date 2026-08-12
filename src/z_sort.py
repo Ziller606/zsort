@@ -75,11 +75,13 @@ class FileSorterApp:
 
         self.status_var = tk.StringVar(value="Status: Idle")
         self.path_var = tk.StringVar(value="Watching: None")
+        self.ready_count_var = tk.StringVar(value="")
         self.paused_var = tk.BooleanVar(value=False)
         
         self._activity_log: list[str] = []
         self._activity_log_lock = threading.Lock()
         self._log_text_widget: scrolledtext.ScrolledText | None = None
+        self._sort_btn: tk.Button | None = None
 
         self.tray_icon: Icon | None = None
         self.tray_thread = threading.Thread(target=self._run_tray, daemon=True)
@@ -229,17 +231,42 @@ Categories=Utility;
             )
             pause_btn.pack(pady=5)
             
+            sort_frame = tk.Frame(main_frame, bg=self.BG_COLOR)
+            sort_frame.pack(fill='x', pady=8)
+            
+            self._sort_btn = tk.Button(sort_frame, text='Sort Now', command=self._show_review_dialog,
+                     bg='#e9ecef', relief='flat', padx=20, pady=8, cursor='hand2', font=('Arial', 10, 'bold'))
+            self._sort_btn.pack(side='left', padx=(0, 10))
+            
+            tk.Label(sort_frame, textvariable=self.ready_count_var, font=('Arial', 10), 
+                    bg=self.BG_COLOR, fg=self.ACCENT_COLOR).pack(side='left')
+            
+            auto_sort_var = tk.BooleanVar(value=self.config.get('auto_sort', False))
+            def toggle_auto_sort():
+                val = auto_sort_var.get()
+                self.config['auto_sort'] = val
+                save_config(self.config)
+                if self.sorter:
+                    self.sorter.auto_sort = val
+                self._add_activity(f"Auto-sort {'enabled' if val else 'disabled'}")
+            
+            tk.Checkbutton(sort_frame, text="Auto-sort", variable=auto_sort_var,
+                          command=toggle_auto_sort, font=('Arial', 9),
+                          bg=self.BG_COLOR, activebackground=self.BG_COLOR).pack(side='right')
+            
+            self._update_ready_count()
+            
             btn_frame = tk.Frame(main_frame, bg=self.BG_COLOR)
-            btn_frame.pack(fill='x', pady=8)
+            btn_frame.pack(fill='x', pady=4)
             
-            btn_style = {'relief': 'flat', 'padx': 12, 'pady': 5, 'cursor': 'hand2'}
+            btn_style = {'relief': 'flat', 'padx': 10, 'pady': 4, 'cursor': 'hand2'}
             
-            tk.Button(btn_frame, text='📁 Change Directory', command=self._choose_directory, 
-                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+            tk.Button(btn_frame, text='📁 Directory', command=self._choose_directory, 
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 5))
             tk.Button(btn_frame, text='⚙️ Settings', command=self._show_settings, 
-                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 5))
             tk.Button(btn_frame, text='ℹ️ About', command=self._show_about, 
-                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 5))
             tk.Button(btn_frame, text='Exit', command=self._quit, 
                      bg=self.DANGER_COLOR, fg='white', **btn_style).pack(side='right')
             
@@ -271,10 +298,23 @@ Categories=Utility;
         def update_loop():
             while not self._stop_event.is_set():
                 if self.sorter:
-                    count = self.sorter.pending_count
-                    status = f"Status: Processing ({count} files in queue)" if count > 0 else "Status: Waiting (All sorted)"
+                    pending = self.sorter.pending_count
+                    ready = self.sorter.get_ready_count()
+                    
+                    if pending > 0:
+                        status = f"Status: Scanning ({pending} checking...)"
+                    elif ready > 0:
+                        status = f"Status: {ready} file(s) ready to sort"
+                    else:
+                        status = "Status: Watching for new files"
+                    
                     self.status_var.set(status)
                     self.path_var.set(f"Watching: {self.sorter.directory}")
+                    
+                    try:
+                        self._update_ready_count()
+                    except tk.TclError:
+                        pass
                 else:
                     self.status_var.set("Status: Not Configured")
                     self.path_var.set("Watching: None")
@@ -320,6 +360,9 @@ Categories=Utility;
         wait_seconds = self.config.get('wait_seconds', 5)
         sort_folders = self.config.get('sort_folders', True)
         notifications_enabled = self.config.get('notifications_enabled', True)
+        auto_sort = self.config.get('auto_sort', False)
+        destination_folders = self.config.get('destination_folders', {})
+        learned_extensions = self.config.get('learned_extensions', {})
         
         self.sorter = FileSorter(
             directory=path,
@@ -328,11 +371,16 @@ Categories=Utility;
             exclude_patterns=exclude_patterns,
             sort_folders=sort_folders,
             notifications_enabled=notifications_enabled,
+            auto_sort=auto_sort,
+            destination_folders=destination_folders,
+            learned_extensions=learned_extensions,
         )
         self.sorter.on_move_complete = self._on_file_moved
         self.sorter.on_file_skipped = self._on_file_skipped
         self.sorter.on_status_change = self._on_status_change
         self.sorter.on_notification = self._show_notification
+        self.sorter.on_files_ready = self._on_files_ready
+        self.sorter.on_unknown_file = self._on_unknown_file
         self.sorter.start()
         
         if self.paused_var.get():
@@ -345,6 +393,182 @@ Categories=Utility;
                 notification.notify(title=f'z-sort: {title}', message=message, timeout=3)
             except Exception as e:
                 logger.debug(f"Notification failed: {e}")
+
+    def _on_files_ready(self, count: int) -> None:
+        """Called when files become ready to sort (manual mode)."""
+        self._update_ready_count()
+        self._add_activity(f"📋 {count} new item(s) ready to sort")
+
+    def _on_unknown_file(self, path: Path, ext: str) -> None:
+        """Called when an unknown file type is detected."""
+        self._add_activity(f"❓ Unknown file type: {path.name} ({ext})")
+
+    def _update_ready_count(self) -> None:
+        """Update the ready count display."""
+        if self.sorter:
+            count = self.sorter.get_ready_count()
+            if count > 0:
+                self.ready_count_var.set(f"📋 {count} ready")
+                if self._sort_btn:
+                    self._sort_btn.configure(text=f'Sort Now ({count})', bg=self.SUCCESS_COLOR, fg='white')
+            else:
+                self.ready_count_var.set("")
+                if self._sort_btn:
+                    self._sort_btn.configure(text='Sort Now', bg='#e9ecef', fg='black')
+
+    def _show_review_dialog(self) -> None:
+        """Show dialog to review and sort pending files."""
+        if not self.sorter:
+            return
+        
+        files, folders = self.sorter.get_ready_items()
+        if not files and not folders:
+            messagebox.showinfo("Nothing to Sort", "No files are ready to sort right now.")
+            return
+        
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Review & Sort")
+        dialog.geometry("600x500")
+        dialog.resizable(False, False)
+        dialog.configure(bg=self.BG_COLOR)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        
+        tk.Label(dialog, text="Files Ready to Sort", font=('Arial', 14, 'bold'), 
+                bg=self.BG_COLOR, fg=self.ACCENT_COLOR).pack(pady=10)
+        
+        list_frame = tk.Frame(dialog, bg=self.BG_COLOR)
+        list_frame.pack(fill='both', expand=True, padx=15, pady=5)
+        
+        tree = ttk.Treeview(list_frame, columns=('Name', 'Type', 'Destination'), show='headings', height=12)
+        tree.heading('Name', text='File/Folder')
+        tree.heading('Type', text='Type')
+        tree.heading('Destination', text='Destination')
+        tree.column('Name', width=250)
+        tree.column('Type', width=80)
+        tree.column('Destination', width=200)
+        
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side='left', fill='both', expand=True)
+        scrollbar.pack(side='right', fill='y')
+        
+        item_data = {}
+        
+        for path, category in files.items():
+            dest = self.sorter._get_destination_for_category(category)
+            is_unknown = category == 'Unknown'
+            item_id = tree.insert('', tk.END, values=(
+                path.name, 
+                '📄 File',
+                f"{'⚠️ ' if is_unknown else ''}{dest}"
+            ))
+            item_data[item_id] = (path, category, False)
+        
+        for path, category in folders.items():
+            dest = self.sorter._get_destination_for_category(category)
+            item_id = tree.insert('', tk.END, values=(
+                f"{path.name}/", 
+                '📁 Folder',
+                str(dest)
+            ))
+            item_data[item_id] = (path, category, True)
+        
+        btn_frame = tk.Frame(dialog, bg=self.BG_COLOR)
+        btn_frame.pack(fill='x', padx=15, pady=15)
+        
+        def sort_all():
+            count = self.sorter.sort_all_ready()
+            self._add_activity(f"✅ Sorted {count} items")
+            self._update_ready_count()
+            dialog.destroy()
+            self._show_wizard()
+        
+        def sort_selected():
+            selected = tree.selection()
+            if not selected:
+                return
+            for item_id in selected:
+                if item_id in item_data:
+                    path, category, is_folder = item_data[item_id]
+                    self.sorter.sort_specific_item(path, category)
+                    tree.delete(item_id)
+            self._update_ready_count()
+            if not tree.get_children():
+                dialog.destroy()
+                self._show_wizard()
+        
+        def skip_selected():
+            selected = tree.selection()
+            if not selected:
+                return
+            for item_id in selected:
+                if item_id in item_data:
+                    path, _, _ = item_data[item_id]
+                    self.sorter.skip_item(path)
+                    tree.delete(item_id)
+            self._update_ready_count()
+            if not tree.get_children():
+                dialog.destroy()
+        
+        def change_destination():
+            selected = tree.selection()
+            if not selected or len(selected) != 1:
+                messagebox.showinfo("Select One", "Please select exactly one item to change destination.")
+                return
+            
+            item_id = selected[0]
+            if item_id not in item_data:
+                return
+            
+            path, old_category, is_folder = item_data[item_id]
+            
+            categories = list(self.config.get('extension_map', {}).keys())
+            
+            dest_dialog = tk.Toplevel(dialog)
+            dest_dialog.title("Choose Destination")
+            dest_dialog.geometry("300x150")
+            dest_dialog.transient(dialog)
+            dest_dialog.grab_set()
+            
+            tk.Label(dest_dialog, text=f"Where should '{path.name}' go?").pack(pady=10)
+            
+            cat_var = tk.StringVar(value=old_category)
+            cat_combo = ttk.Combobox(dest_dialog, textvariable=cat_var, values=categories, width=25)
+            cat_combo.pack(pady=10)
+            
+            def apply_change():
+                new_cat = cat_var.get()
+                if new_cat:
+                    item_data[item_id] = (path, new_cat, is_folder)
+                    dest = self.sorter._get_destination_for_category(new_cat)
+                    tree.item(item_id, values=(
+                        f"{path.name}{'/' if is_folder else ''}", 
+                        '📁 Folder' if is_folder else '📄 File',
+                        str(dest)
+                    ))
+                    
+                    if not is_folder:
+                        ext = path.suffix.lower().lstrip('.')
+                        if ext and messagebox.askyesno("Remember?", f"Remember this for all .{ext} files?"):
+                            self.sorter.learn_extension(ext, new_cat)
+                            self.config['learned_extensions'][ext] = new_cat
+                            save_config(self.config)
+                            self._add_activity(f"📚 Learned: .{ext} → {new_cat}")
+                
+                dest_dialog.destroy()
+            
+            tk.Button(dest_dialog, text="Apply", command=apply_change, bg=self.SUCCESS_COLOR, 
+                     fg='white', relief='flat').pack(pady=10)
+        
+        tk.Button(btn_frame, text="Sort All", command=sort_all, bg=self.SUCCESS_COLOR, 
+                 fg='white', relief='flat', padx=15, font=('Arial', 10, 'bold')).pack(side='left', padx=5)
+        tk.Button(btn_frame, text="Sort Selected", command=sort_selected, 
+                 relief='flat', padx=10).pack(side='left', padx=5)
+        tk.Button(btn_frame, text="Change Destination", command=change_destination, 
+                 relief='flat', padx=10).pack(side='left', padx=5)
+        tk.Button(btn_frame, text="Skip Selected", command=skip_selected, 
+                 fg=self.DANGER_COLOR, relief='flat', padx=10).pack(side='right', padx=5)
 
     def _on_file_skipped(self, file_path, reason: str) -> None:
         """Called when a file is skipped (download or excluded)."""
@@ -597,7 +821,102 @@ Categories=Utility;
                  fg=self.DANGER_COLOR, relief='flat').pack(side='left', padx=5)
         tk.Button(exclude_entry_frame, text="Reset", command=reset_exclude, relief='flat').pack(side='right')
         
-        # === Tab 3: General ===
+        # === Tab 3: Destinations ===
+        dest_tab = tk.Frame(notebook, bg=self.BG_COLOR)
+        notebook.add(dest_tab, text="📍 Destinations")
+        
+        dest_info = tk.Frame(dest_tab, bg=self.CARD_BG, relief='solid', bd=1)
+        dest_info.pack(fill='x', padx=15, pady=10)
+        
+        tk.Label(dest_info, text="Custom Destination Folders", font=('Arial', 12, 'bold'), 
+                bg=self.CARD_BG, fg=self.ACCENT_COLOR).pack(anchor='w', padx=15, pady=(10, 5))
+        tk.Label(dest_info, text="Set where each category goes. Leave empty to create subfolders in your watched directory.",
+                bg=self.CARD_BG, wraplength=550, justify='left').pack(anchor='w', padx=15, pady=(0, 10))
+        
+        dest_list_frame = tk.Frame(dest_tab, bg=self.BG_COLOR)
+        dest_list_frame.pack(fill='both', expand=True, padx=15, pady=10)
+        
+        dest_entries = {}
+        categories = list(self.config.get('extension_map', {}).keys())
+        dest_folders = self.config.get('destination_folders', {})
+        
+        canvas = tk.Canvas(dest_list_frame, bg=self.BG_COLOR, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(dest_list_frame, orient="vertical", command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas, bg=self.BG_COLOR)
+        
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+        
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        
+        for i, cat in enumerate(categories):
+            row_frame = tk.Frame(scrollable_frame, bg=self.BG_COLOR)
+            row_frame.pack(fill='x', pady=3)
+            
+            tk.Label(row_frame, text=f"{cat}:", width=12, anchor='w', 
+                    bg=self.BG_COLOR, font=('Arial', 10)).pack(side='left')
+            
+            entry = tk.Entry(row_frame, width=40)
+            entry.pack(side='left', padx=5)
+            
+            current_dest = dest_folders.get(cat, '')
+            if current_dest:
+                entry.insert(0, current_dest)
+            
+            dest_entries[cat] = entry
+            
+            def browse_folder(category=cat, entry_widget=entry):
+                folder = filedialog.askdirectory()
+                if folder:
+                    entry_widget.delete(0, tk.END)
+                    entry_widget.insert(0, folder)
+            
+            tk.Button(row_frame, text="Browse", command=lambda c=cat, e=entry: browse_folder(c, e),
+                     relief='flat', bg='#e9ecef').pack(side='left', padx=5)
+        
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        
+        dest_btn_frame = tk.Frame(dest_tab, bg=self.BG_COLOR)
+        dest_btn_frame.pack(fill='x', padx=15, pady=10)
+        
+        def save_destinations():
+            new_dests = {}
+            for cat, entry in dest_entries.items():
+                path = entry.get().strip()
+                if path:
+                    new_dests[cat] = path
+                else:
+                    new_dests[cat] = None
+            self.config['destination_folders'] = new_dests
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.destination_folders = new_dests
+            self._add_activity("Destination folders updated")
+            messagebox.showinfo("Saved", "Destination folders saved!")
+        
+        def reset_destinations():
+            from config import get_default_destination_folders
+            defaults = get_default_destination_folders()
+            for cat, entry in dest_entries.items():
+                entry.delete(0, tk.END)
+                if defaults.get(cat):
+                    entry.insert(0, defaults[cat])
+            self.config['destination_folders'] = defaults
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.destination_folders = defaults
+            self._add_activity("Reset destination folders to defaults")
+        
+        tk.Button(dest_btn_frame, text="Save Destinations", command=save_destinations, 
+                 bg=self.SUCCESS_COLOR, fg='white', relief='flat', padx=15).pack(side='left')
+        tk.Button(dest_btn_frame, text="Reset to Defaults", command=reset_destinations, 
+                 relief='flat').pack(side='right')
+        
+        # === Tab 4: General ===
         general_tab = tk.Frame(notebook, bg=self.BG_COLOR)
         notebook.add(general_tab, text="⚙️ General")
         
@@ -772,11 +1091,25 @@ Categories=Utility;
     def _get_pause_text(self, item) -> str:
         return "Resume Sorting" if self.paused_var.get() else "Pause Sorting"
 
+    def _get_sort_now_text(self, item) -> str:
+        if self.sorter:
+            count = self.sorter.get_ready_count()
+            if count > 0:
+                return f"Sort Now ({count} ready)"
+        return "Sort Now"
+
+    def _tray_sort_now(self) -> None:
+        """Open sort dialog from tray."""
+        self._show_window()
+        self.root.after(100, self._show_review_dialog)
+
     def _run_tray(self) -> None:
         image = self._create_icon_image()
         menu = Menu(
             MenuItem('Open z-sort', self._show_window, default=True),
+            MenuItem(self._get_sort_now_text, self._tray_sort_now),
             MenuItem(self._get_pause_text, self._tray_toggle_pause),
+            Menu.SEPARATOR,
             MenuItem('Settings', self._show_settings),
             MenuItem('About', self._show_about),
             MenuItem('View Logs', lambda: os.system(f'xdg-open {LOG_FILE}' if sys.platform.startswith('linux') else f'start {LOG_FILE}')),

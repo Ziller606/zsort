@@ -46,6 +46,20 @@ DEFAULT_EXCLUDE_PATTERNS = [
     'desktop.ini',
 ]
 
+def get_default_destination_folders():
+    """Get default destination folders based on common system paths."""
+    home = os.path.expanduser('~')
+    return {
+        'Videos': os.path.join(home, 'Videos'),
+        'Images': os.path.join(home, 'Pictures'),
+        'Documents': os.path.join(home, 'Documents'),
+        'Audio': os.path.join(home, 'Music'),
+        'Programs': None,  # None = stay in watched folder
+        'Archives': None,
+        'Code': None,
+        'Unknown': None,
+    }
+
 def save_config(config: Dict[str, Any]) -> None:
     """Save the configuration dictionary to the config file."""
     with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
@@ -83,6 +97,14 @@ def load_config() -> Dict[str, Any]:
         config['sort_folders'] = True
     if 'notifications_enabled' not in config:
         config['notifications_enabled'] = True
+    if 'auto_sort' not in config:
+        config['auto_sort'] = False  # Manual mode by default now
+    if 'destination_folders' not in config:
+        config['destination_folders'] = get_default_destination_folders()
+    if 'learned_extensions' not in config:
+        config['learned_extensions'] = {}  # User-taught unknown extensions
+    if 'batch_notification_delay' not in config:
+        config['batch_notification_delay'] = 5  # Seconds to batch notifications
     
     return config
 

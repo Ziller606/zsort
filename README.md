@@ -18,8 +18,21 @@ Designed to be unobtrusive and efficient, **z-sort** runs in your system tray wi
 *   **Nested File Protection**: Files inside subfolders are NEVER touched individually - only the parent folder moves
 *   **Active Download Detection**: Folders containing any active downloads are skipped until complete
 
+### 🎯 Manual Sort Mode (v2.2 - NEW)
+*   **Review Before Sorting**: Files are detected and queued, but YOU decide when to sort
+*   **Sort Now Button**: Click to review all pending files and approve/change destinations
+*   **Per-File Control**: Change destination for any file, skip files, or sort all at once
+*   **Unknown File Prompts**: "I don't recognize .xyz - where should it go?" with "Remember this" option
+*   **Batched Notifications**: "8 files ready to sort" instead of spamming per-file
+
+### 📍 Custom Destinations (v2.2 - NEW)
+*   **System Folder Integration**: Sort directly to ~/Pictures, ~/Videos, ~/Documents, ~/Music
+*   **Per-Category Paths**: Set different destination for each file type
+*   **Keep Downloads Clean**: Unknown files stay in Downloads, everything else goes to proper folders
+
 ### ⏸️ User Control
 *   **Pause/Resume**: Temporarily pause sorting from the main window or system tray
+*   **Auto-Sort Toggle**: Switch between automatic and manual sorting modes
 *   **Activity Log**: See real-time activity of what's being sorted or skipped
 *   **Desktop Notifications**: Get notified when files/folders are sorted (toggleable)
 *   **Configurable Wait Time**: Adjust the stability wait time (3-60 seconds) in settings
