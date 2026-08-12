@@ -28,14 +28,23 @@ if os.path.exists(OLD_CONFIG_PATH) and not os.path.exists(CONFIG_PATH):
 # additional categories or file types.  Keys are folder names and
 # values are lists of extensions (lowercase, without dots).
 DEFAULT_EXTENSION_MAP = {
-    'Videos': ['mp4', 'mkv', 'avi', 'mov', 'flv'],
-    'Images': ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg'],
-    'Documents': ['pdf', 'doc', 'docx', 'txt', 'md', 'rtf', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'ods', 'odt'],
-    'Audio': ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg'],
-    'Programs': ['exe', 'msi', 'deb', 'rpm', 'sh', 'bat', 'apk', 'iso'],
-    'Archives': ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'],
+    'Videos': ['mp4', 'mkv', 'avi', 'mov', 'flv', 'webm', 'wmv', 'm4v'],
+    'Images': ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp', 'ico', 'tiff', 'tif', 'heic', 'heif'],
+    'Documents': ['pdf', 'doc', 'docx', 'txt', 'md', 'rtf', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'ods', 'odt', 'epub', 'mobi'],
+    'Audio': ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'wma', 'opus'],
+    'Programs': ['exe', 'msi', 'deb', 'rpm', 'sh', 'bat', 'apk', 'iso', 'dmg', 'appimage', 'run'],
+    'Archives': ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz', 'tbz2'],
+    'Code': ['py', 'js', 'ts', 'html', 'css', 'json', 'xml', 'yaml', 'yml', 'sql', 'java', 'c', 'cpp', 'h', 'hpp', 'rs', 'go'],
     'Unknown': [],
 }
+
+DEFAULT_EXCLUDE_PATTERNS = [
+    '*.tmp',
+    '*.temp',
+    '.DS_Store',
+    'Thumbs.db',
+    'desktop.ini',
+]
 
 def save_config(config: Dict[str, Any]) -> None:
     """Save the configuration dictionary to the config file."""
@@ -54,7 +63,6 @@ def load_config() -> Dict[str, Any]:
         except (json.JSONDecodeError, IOError):
             pass
     
-    # Ensure all required keys exist in the config
     if 'extension_map' not in config:
         config['extension_map'] = DEFAULT_EXTENSION_MAP
     if 'onboarding_done' not in config:
@@ -65,6 +73,12 @@ def load_config() -> Dict[str, Any]:
         config['directory'] = None
     if 'stats' not in config:
         config['stats'] = {'total_cleaned': 0}
+    if 'exclude_patterns' not in config:
+        config['exclude_patterns'] = DEFAULT_EXCLUDE_PATTERNS.copy()
+    if 'wait_seconds' not in config:
+        config['wait_seconds'] = 5
+    if 'sorting_enabled' not in config:
+        config['sorting_enabled'] = True
     
     return config
 

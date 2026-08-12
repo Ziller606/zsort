@@ -26,7 +26,7 @@ from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
 from plyer import notification
 
-from config import load_config, save_config, clear_config, DEFAULT_EXTENSION_MAP
+from config import load_config, save_config, clear_config, DEFAULT_EXTENSION_MAP, DEFAULT_EXCLUDE_PATTERNS
 from file_sorter import FileSorter
 
 # Setup logging
@@ -45,14 +45,27 @@ logger = logging.getLogger(__name__)
 class FileSorterApp:
     """Encapsulates the GUI, tray icon, and sorting logic."""
 
+    ACCENT_COLOR = '#0078d4'
+    SUCCESS_COLOR = '#28a745'
+    WARNING_COLOR = '#ffc107'
+    DANGER_COLOR = '#dc3545'
+    BG_COLOR = '#f8f9fa'
+    CARD_BG = '#ffffff'
+
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title('z-sort')
-        self.root.geometry('500x300')
+        self.root.geometry('550x420')
         self.root.resizable(False, False)
-        # Use a modern theme if available
+        self.root.configure(bg=self.BG_COLOR)
+        
         style = ttk.Style()
-        style.theme_use('default')
+        style.theme_use('clam')
+        style.configure('TButton', padding=6)
+        style.configure('Accent.TButton', background=self.ACCENT_COLOR, foreground='white')
+        style.configure('Success.TButton', background=self.SUCCESS_COLOR)
+        style.configure('TFrame', background=self.BG_COLOR)
+        style.configure('Card.TFrame', background=self.CARD_BG)
         
         self.root.withdraw()
 
@@ -60,9 +73,13 @@ class FileSorterApp:
         self._stop_event = threading.Event()
         self._ui_update_thread: threading.Thread | None = None
 
-        # Status variables for UI
         self.status_var = tk.StringVar(value="Status: Idle")
         self.path_var = tk.StringVar(value="Watching: None")
+        self.paused_var = tk.BooleanVar(value=False)
+        
+        self._activity_log: list[str] = []
+        self._activity_log_lock = threading.Lock()
+        self._log_text_widget: scrolledtext.ScrolledText | None = None
 
         self.tray_icon: Icon | None = None
         self.tray_thread = threading.Thread(target=self._run_tray, daemon=True)
@@ -71,7 +88,8 @@ class FileSorterApp:
         self.config = load_config()
         directory = self.config.get('directory')
         
-        # Check if onboarding is needed
+        self.paused_var.set(not self.config.get('sorting_enabled', True))
+        
         if not self.config.get('onboarding_done', False):
             self._show_onboarding()
         elif directory:
@@ -82,7 +100,6 @@ class FileSorterApp:
 
         self.root.protocol('WM_DELETE_WINDOW', self._hide_window)
         
-        # Start UI update loop
         self._start_ui_updates()
 
     def _show_welcome_greeting(self) -> None:
@@ -91,9 +108,12 @@ class FileSorterApp:
         for widget in self.root.winfo_children():
             widget.destroy()
         
-        tk.Label(self.root, text='z-sort ⚡', font=('Arial', 20, 'bold'), fg='#0078d4').pack(pady=20)
+        main_frame = tk.Frame(self.root, bg=self.BG_COLOR)
+        main_frame.pack(fill='both', expand=True, padx=20, pady=20)
         
-        # Count files in root
+        tk.Label(main_frame, text='z-sort ⚡', font=('Arial', 22, 'bold'), fg=self.ACCENT_COLOR, 
+                bg=self.BG_COLOR).pack(pady=15)
+        
         messy_count = 0
         if self.sorter:
             try:
@@ -101,15 +121,18 @@ class FileSorterApp:
             except Exception:
                 pass
         
-        if messy_count > 0:
-            msg = f"Welcome back! I see you've been busy making a mess again.\n\nFound {messy_count} files for me to clean up. Getting to work..."
+        if self.paused_var.get():
+            msg = "Welcome back! Sorting is currently paused.\n\nClick the tray icon to resume when you're ready."
+        elif messy_count > 0:
+            msg = f"Welcome back! Found {messy_count} files to organize.\n\n🛡️ Downloads are protected - I'll wait for them to finish."
         else:
-            msg = "Welcome back! Everything looks suspiciously clean...\n\nYou're doing my job for me, aren't you? I'll be in the tray if you need me."
+            msg = "Welcome back! Everything looks clean.\n\nI'll be in the tray if you need me."
         
-        tk.Label(self.root, text=msg, font=('Arial', 11), wraplength=400).pack(pady=10)
+        tk.Label(main_frame, text=msg, font=('Arial', 11), wraplength=420, bg=self.BG_COLOR).pack(pady=15)
         
-        countdown_var = tk.StringVar(value="Hiding in 8...")
-        tk.Label(self.root, textvariable=countdown_var, font=('Arial', 9, 'italic'), fg='grey').pack(side='bottom', pady=10)
+        countdown_var = tk.StringVar(value="Hiding in 5...")
+        tk.Label(main_frame, textvariable=countdown_var, font=('Arial', 9, 'italic'), fg='grey', 
+                bg=self.BG_COLOR).pack(side='bottom', pady=10)
 
         def update_countdown(remaining):
             if remaining > 0:
@@ -118,7 +141,7 @@ class FileSorterApp:
             else:
                 self._hide_window()
         
-        self.root.after(1000, lambda: update_countdown(7))
+        self.root.after(1000, lambda: update_countdown(4))
 
     def _update_autostart_file(self, enabled: bool) -> None:
         """Create or remove the .desktop file in ~/.config/autostart for Linux."""
@@ -161,27 +184,87 @@ Categories=Utility;
         for widget in self.root.winfo_children():
             widget.destroy()
         
-        tk.Label(self.root, text='z-sort ⚡', font=('Arial', 16, 'bold')).pack(pady=10)
+        main_frame = tk.Frame(self.root, bg=self.BG_COLOR)
+        main_frame.pack(fill='both', expand=True, padx=15, pady=10)
         
-        info_frame = tk.Frame(self.root)
-        info_frame.pack(pady=10, padx=20, fill='x')
+        header_frame = tk.Frame(main_frame, bg=self.BG_COLOR)
+        header_frame.pack(fill='x', pady=(0, 10))
         
-        tk.Label(info_frame, textvariable=self.path_var, font=('Arial', 10), wraplength=450, justify='left').pack(anchor='w')
-        tk.Label(info_frame, textvariable=self.status_var, fg='#0078d4', font=('Arial', 10, 'italic')).pack(anchor='w')
-
-        btn_frame = tk.Frame(self.root)
-        btn_frame.pack(pady=20)
+        tk.Label(header_frame, text='z-sort', font=('Arial', 20, 'bold'), fg=self.ACCENT_COLOR, bg=self.BG_COLOR).pack(side='left')
+        tk.Label(header_frame, text='⚡', font=('Arial', 18), bg=self.BG_COLOR).pack(side='left', padx=5)
         
         if not self.config.get('directory'):
-            tk.Button(btn_frame, text='Setup: Choose Directory', command=self._choose_directory, bg='#28a745', fg='white', font=('Arial', 10, 'bold'), padx=10).pack()
+            setup_frame = tk.Frame(main_frame, bg=self.CARD_BG, relief='flat', bd=1)
+            setup_frame.pack(fill='both', expand=True, pady=20)
+            
+            tk.Label(setup_frame, text="Welcome! Let's get you set up.", font=('Arial', 14), bg=self.CARD_BG).pack(pady=30)
+            tk.Label(setup_frame, text="Choose a directory to organize\n(e.g., your Downloads folder)", font=('Arial', 10), bg=self.CARD_BG, fg='grey').pack(pady=10)
+            
+            tk.Button(setup_frame, text='Choose Directory', command=self._choose_directory, 
+                     bg=self.SUCCESS_COLOR, fg='white', font=('Arial', 11, 'bold'), 
+                     padx=20, pady=8, relief='flat', cursor='hand2').pack(pady=20)
         else:
-            tk.Button(btn_frame, text='Change Dir', command=self._choose_directory).pack(side='left', padx=10)
-            tk.Button(btn_frame, text='Settings', command=self._show_settings).pack(side='left', padx=10)
-            tk.Button(btn_frame, text='About', command=self._show_about).pack(side='left', padx=10)
-            tk.Button(btn_frame, text='Stop & Exit', command=self._quit, bg='#dc3545', fg='white', padx=5).pack(side='left', padx=10)
+            status_card = tk.Frame(main_frame, bg=self.CARD_BG, relief='solid', bd=1)
+            status_card.pack(fill='x', pady=(0, 10))
+            
+            status_inner = tk.Frame(status_card, bg=self.CARD_BG)
+            status_inner.pack(fill='x', padx=15, pady=12)
+            
+            status_left = tk.Frame(status_inner, bg=self.CARD_BG)
+            status_left.pack(side='left', fill='x', expand=True)
+            
+            tk.Label(status_left, textvariable=self.path_var, font=('Arial', 10), 
+                    bg=self.CARD_BG, wraplength=350, justify='left', anchor='w').pack(anchor='w')
+            tk.Label(status_left, textvariable=self.status_var, fg=self.ACCENT_COLOR, 
+                    font=('Arial', 10, 'italic'), bg=self.CARD_BG).pack(anchor='w', pady=(3, 0))
+            
+            status_right = tk.Frame(status_inner, bg=self.CARD_BG)
+            status_right.pack(side='right')
+            
+            pause_btn = tk.Checkbutton(
+                status_right, text="Pause", variable=self.paused_var,
+                command=self._toggle_pause, font=('Arial', 9),
+                bg=self.CARD_BG, activebackground=self.CARD_BG,
+                selectcolor=self.WARNING_COLOR, indicatoron=True
+            )
+            pause_btn.pack(pady=5)
+            
+            btn_frame = tk.Frame(main_frame, bg=self.BG_COLOR)
+            btn_frame.pack(fill='x', pady=8)
+            
+            btn_style = {'relief': 'flat', 'padx': 12, 'pady': 5, 'cursor': 'hand2'}
+            
+            tk.Button(btn_frame, text='📁 Change Directory', command=self._choose_directory, 
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+            tk.Button(btn_frame, text='⚙️ Settings', command=self._show_settings, 
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+            tk.Button(btn_frame, text='ℹ️ About', command=self._show_about, 
+                     bg='#e9ecef', **btn_style).pack(side='left', padx=(0, 8))
+            tk.Button(btn_frame, text='Exit', command=self._quit, 
+                     bg=self.DANGER_COLOR, fg='white', **btn_style).pack(side='right')
+            
+            log_frame = tk.LabelFrame(main_frame, text="Activity Log", font=('Arial', 9), 
+                                      bg=self.BG_COLOR, fg='grey', padx=5, pady=5)
+            log_frame.pack(fill='both', expand=True, pady=(10, 0))
+            
+            self._log_text_widget = scrolledtext.ScrolledText(
+                log_frame, height=8, font=('Consolas', 9), wrap=tk.WORD,
+                bg='#1e1e1e', fg='#d4d4d4', insertbackground='white',
+                state='disabled', relief='flat'
+            )
+            self._log_text_widget.pack(fill='both', expand=True)
+            
+            with self._activity_log_lock:
+                if self._activity_log:
+                    self._log_text_widget.configure(state='normal')
+                    for entry in self._activity_log:
+                        self._log_text_widget.insert(tk.END, entry + "\n")
+                    self._log_text_widget.see(tk.END)
+                    self._log_text_widget.configure(state='disabled')
         
-        # Signature
-        tk.Label(self.root, text="By Zeno ❤️", font=('Arial', 8, 'italic'), fg='grey').place(relx=0.02, rely=0.98, anchor='sw')
+        footer = tk.Frame(main_frame, bg=self.BG_COLOR)
+        footer.pack(fill='x', side='bottom', pady=(10, 0))
+        tk.Label(footer, text="By Zeno ❤️", font=('Arial', 8, 'italic'), fg='grey', bg=self.BG_COLOR).pack(side='left')
 
     def _start_ui_updates(self) -> None:
         """Start a background thread to update UI status labels."""
@@ -200,48 +283,107 @@ Categories=Utility;
         self._ui_update_thread = threading.Thread(target=update_loop, daemon=True)
         self._ui_update_thread.start()
 
+    def _add_activity(self, message: str) -> None:
+        """Add a message to the activity log."""
+        timestamp = time.strftime("%H:%M:%S")
+        entry = f"[{timestamp}] {message}"
+        with self._activity_log_lock:
+            self._activity_log.append(entry)
+            if len(self._activity_log) > 100:
+                self._activity_log = self._activity_log[-100:]
+        
+        if self._log_text_widget:
+            try:
+                self._log_text_widget.configure(state='normal')
+                self._log_text_widget.insert(tk.END, entry + "\n")
+                self._log_text_widget.see(tk.END)
+                self._log_text_widget.configure(state='disabled')
+            except tk.TclError:
+                pass
+
     def _choose_directory(self) -> None:
         path = filedialog.askdirectory()
         if path:
             self.config['directory'] = path
             save_config(self.config)
             self._start_sorting(Path(path))
-            self._show_wizard() # Refresh UI
+            self._show_wizard()
             notification.notify(title='z-sort', message=f'Now organizing: {path}')
+            self._add_activity(f"Started watching: {path}")
 
     def _start_sorting(self, path: Path) -> None:
         if self.sorter is not None:
             self.sorter.stop()
         
-        # Load map from config or use default
         ext_map = self.config.get('extension_map')
-        self.sorter = FileSorter(directory=path, extension_map=ext_map, wait_seconds=3)
+        exclude_patterns = self.config.get('exclude_patterns', [])
+        wait_seconds = self.config.get('wait_seconds', 5)
+        
+        self.sorter = FileSorter(
+            directory=path,
+            extension_map=ext_map,
+            wait_seconds=wait_seconds,
+            exclude_patterns=exclude_patterns,
+        )
         self.sorter.on_move_complete = self._on_file_moved
+        self.sorter.on_file_skipped = self._on_file_skipped
+        self.sorter.on_status_change = self._on_status_change
         self.sorter.start()
+        
+        if self.paused_var.get():
+            self.sorter.pause()
 
-    def _on_file_moved(self) -> None:
+    def _on_file_skipped(self, file_path, reason: str) -> None:
+        """Called when a file is skipped (download or excluded)."""
+        self._add_activity(f"Skipped: {file_path.name} ({reason})")
+
+    def _on_status_change(self, message: str) -> None:
+        """Called when sorter status changes."""
+        self._add_activity(message)
+
+    def _toggle_pause(self) -> None:
+        """Toggle pause state."""
+        if self.sorter is None:
+            return
+        
+        if self.paused_var.get():
+            self.sorter.pause()
+            self.config['sorting_enabled'] = False
+            self._add_activity("Sorting paused by user")
+        else:
+            self.sorter.resume()
+            self.config['sorting_enabled'] = True
+            self._add_activity("Sorting resumed by user")
+        save_config(self.config)
+
+    def _on_file_moved(self, filename: str = "", category: str = "") -> None:
         """Update global stats when a file is moved."""
         if 'stats' not in self.config:
             self.config['stats'] = {'total_cleaned': 0}
         self.config['stats']['total_cleaned'] += 1
         save_config(self.config)
+        if filename:
+            self._add_activity(f"Sorted: {filename} → {category}/")
 
     def _show_settings(self) -> None:
-        """Show advanced dashboard to manage extension mappings."""
+        """Show advanced dashboard to manage extension mappings and safety settings."""
         settings_win = tk.Toplevel(self.root)
-        settings_win.title("z-sort Advanced Settings")
-        settings_win.geometry("600x650")
+        settings_win.title("z-sort Settings")
+        settings_win.geometry("650x750")
         settings_win.resizable(False, False)
+        settings_win.configure(bg=self.BG_COLOR)
         
-        top_frame = tk.Frame(settings_win)
-        top_frame.pack(fill='x', padx=20, pady=10)
-        tk.Label(top_frame, text="Current Extension Mappings", font=('Arial', 12, 'bold')).pack(side='left')
+        notebook = ttk.Notebook(settings_win)
+        notebook.pack(fill='both', expand=True, padx=10, pady=10)
         
-        # Table for current mappings
-        table_frame = tk.Frame(settings_win)
-        table_frame.pack(fill='both', expand=True, padx=20, pady=5)
+        # === Tab 1: Extension Mappings ===
+        ext_tab = tk.Frame(notebook, bg=self.BG_COLOR)
+        notebook.add(ext_tab, text="📁 Extension Mappings")
         
-        tree = ttk.Treeview(table_frame, columns=('Extension', 'Folder'), show='headings', height=10)
+        table_frame = tk.Frame(ext_tab, bg=self.BG_COLOR)
+        table_frame.pack(fill='both', expand=True, padx=15, pady=10)
+        
+        tree = ttk.Treeview(table_frame, columns=('Extension', 'Folder'), show='headings', height=12)
         tree.heading('Extension', text='Extension')
         tree.heading('Folder', text='Target Folder')
         tree.column('Extension', width=150)
@@ -257,7 +399,6 @@ Categories=Utility;
             for item in tree.get_children():
                 tree.delete(item)
             curr_map = self.config.get('extension_map', {})
-            # Flatten map for table display
             flattened = []
             for cat, exts in curr_map.items():
                 for ext in exts:
@@ -267,36 +408,32 @@ Categories=Utility;
         
         refresh_table()
 
-        # Add New Interface
-        add_frame = tk.LabelFrame(settings_win, text="Add / Modify Rule", padx=15, pady=15)
-        add_frame.pack(fill='x', padx=20, pady=15)
+        add_frame = tk.LabelFrame(ext_tab, text="Add / Modify Rule", padx=15, pady=10, bg=self.BG_COLOR)
+        add_frame.pack(fill='x', padx=15, pady=10)
         
-        tk.Label(add_frame, text="Extension (e.g. .csv):").grid(row=0, column=0, sticky='w', pady=5)
-        ext_entry = tk.Entry(add_frame, width=15)
+        tk.Label(add_frame, text="Extension:", bg=self.BG_COLOR).grid(row=0, column=0, sticky='w', pady=5)
+        ext_entry = tk.Entry(add_frame, width=12)
         ext_entry.grid(row=0, column=1, sticky='w', pady=5, padx=5)
         
-        tk.Label(add_frame, text="Folder Category:").grid(row=1, column=0, sticky='w', pady=5)
+        tk.Label(add_frame, text="Folder:", bg=self.BG_COLOR).grid(row=0, column=2, sticky='w', pady=5, padx=(15, 0))
         categories = list(self.config.get('extension_map', {}).keys())
-        cat_combo = ttk.Combobox(add_frame, values=categories, width=20)
-        cat_combo.grid(row=1, column=1, sticky='w', pady=5, padx=5)
-        tk.Label(add_frame, text="(Select existing or type new name)", font=('Arial', 8, 'italic'), fg='grey').grid(row=1, column=2, sticky='w')
+        cat_combo = ttk.Combobox(add_frame, values=categories, width=18)
+        cat_combo.grid(row=0, column=3, sticky='w', pady=5, padx=5)
 
         def add_rule():
             ext = ext_entry.get().strip().lower().lstrip('.')
             cat = cat_combo.get().strip()
             if not ext or not cat:
-                messagebox.showwarning("Incomplete", "Please provide both an extension and a folder name.")
+                messagebox.showwarning("Incomplete", "Provide both extension and folder.")
                 return
             
-            # Normalization: Detect near-misses for existing folders
             lower_cat = cat.lower()
             for existing_cat in list(self.config['extension_map'].keys()):
                 if existing_cat.lower() == lower_cat:
-                    cat = existing_cat # Use already-existing name (Videos over video)
+                    cat = existing_cat
                     break
             
             curr_map = self.config.get('extension_map', {})
-            # Remove extension from any other categories it might be in
             for c in curr_map:
                 if ext in curr_map[c]:
                     curr_map[c].remove(ext)
@@ -312,22 +449,14 @@ Categories=Utility;
             
             ext_entry.delete(0, tk.END)
             refresh_table()
-            messagebox.showinfo("Success", f"All .{ext} files will now be moved to '{cat}'")
+            self._add_activity(f"Added rule: .{ext} → {cat}/")
 
-        tk.Button(add_frame, text="Apply Rule / Add", command=add_rule, bg='#28a745', fg='white', padx=15).grid(row=2, column=0, columnspan=2, pady=15)
+        tk.Button(add_frame, text="Add Rule", command=add_rule, bg=self.SUCCESS_COLOR, fg='white', 
+                 relief='flat', padx=10).grid(row=0, column=4, padx=10)
 
-        # Footer buttons
-        control_frame = tk.Frame(settings_win)
-        control_frame.pack(fill='x', padx=20, pady=10)
+        ext_btn_frame = tk.Frame(ext_tab, bg=self.BG_COLOR)
+        ext_btn_frame.pack(fill='x', padx=15, pady=5)
         
-        def reset_defaults():
-            if messagebox.askyesno("Reset", "Restore extension map to original defaults?"):
-                self.config['extension_map'] = DEFAULT_EXTENSION_MAP.copy()
-                save_config(self.config)
-                if self.sorter:
-                    self.sorter.extension_map = self.config['extension_map']
-                refresh_table()
-
         def delete_selected():
             selected = tree.selection()
             if not selected: return
@@ -338,21 +467,140 @@ Categories=Utility;
                     curr_map[cat].remove(ext_val)
             save_config(self.config)
             refresh_table()
+            self._add_activity(f"Removed rule for .{ext_val}")
 
-        tk.Button(control_frame, text="Delete Selected", command=tree.selection() and delete_selected or (lambda: None), fg='#dc3545').pack(side='left')
+        def reset_ext_defaults():
+            if messagebox.askyesno("Reset", "Restore extension mappings to defaults?"):
+                self.config['extension_map'] = DEFAULT_EXTENSION_MAP.copy()
+                save_config(self.config)
+                if self.sorter:
+                    self.sorter.extension_map = self.config['extension_map']
+                refresh_table()
+                self._add_activity("Reset extension mappings to defaults")
+
+        tk.Button(ext_btn_frame, text="Delete Selected", command=delete_selected, 
+                 fg=self.DANGER_COLOR, relief='flat').pack(side='left')
+        tk.Button(ext_btn_frame, text="Reset to Defaults", command=reset_ext_defaults, 
+                 relief='flat').pack(side='right')
         
-        # Startup Toggle
+        # === Tab 2: Safety Settings ===
+        safety_tab = tk.Frame(notebook, bg=self.BG_COLOR)
+        notebook.add(safety_tab, text="🛡️ Download Protection")
+        
+        safety_info = tk.Frame(safety_tab, bg=self.CARD_BG, relief='solid', bd=1)
+        safety_info.pack(fill='x', padx=15, pady=15)
+        
+        tk.Label(safety_info, text="Download Protection", font=('Arial', 12, 'bold'), 
+                bg=self.CARD_BG, fg=self.ACCENT_COLOR).pack(anchor='w', padx=15, pady=(15, 5))
+        tk.Label(safety_info, text="z-sort automatically detects and skips files that are still downloading.\n"
+                "This includes browser downloads (.crdownload, .part), torrent files, and more.",
+                bg=self.CARD_BG, wraplength=550, justify='left').pack(anchor='w', padx=15, pady=(0, 15))
+        
+        wait_frame = tk.LabelFrame(safety_tab, text="Stability Wait Time", padx=15, pady=10, bg=self.BG_COLOR)
+        wait_frame.pack(fill='x', padx=15, pady=10)
+        
+        tk.Label(wait_frame, text="Wait time before sorting (seconds):", bg=self.BG_COLOR).pack(side='left')
+        wait_var = tk.IntVar(value=self.config.get('wait_seconds', 5))
+        wait_spin = tk.Spinbox(wait_frame, from_=3, to=60, width=5, textvariable=wait_var)
+        wait_spin.pack(side='left', padx=10)
+        
+        tk.Label(wait_frame, text="(Longer = safer for large downloads)", font=('Arial', 8, 'italic'), 
+                fg='grey', bg=self.BG_COLOR).pack(side='left', padx=10)
+        
+        def save_wait_time():
+            self.config['wait_seconds'] = wait_var.get()
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.base_wait_seconds = wait_var.get()
+            self._add_activity(f"Wait time set to {wait_var.get()}s")
+        
+        tk.Button(wait_frame, text="Save", command=save_wait_time, relief='flat', 
+                 bg='#e9ecef').pack(side='right')
+        
+        # Exclude patterns
+        exclude_frame = tk.LabelFrame(safety_tab, text="Exclude Patterns (files that will never be sorted)", 
+                                      padx=15, pady=10, bg=self.BG_COLOR)
+        exclude_frame.pack(fill='both', expand=True, padx=15, pady=10)
+        
+        exclude_list = tk.Listbox(exclude_frame, height=6, font=('Consolas', 10))
+        exclude_list.pack(fill='both', expand=True, pady=(0, 10))
+        
+        def refresh_exclude_list():
+            exclude_list.delete(0, tk.END)
+            for pattern in self.config.get('exclude_patterns', []):
+                exclude_list.insert(tk.END, pattern)
+        
+        refresh_exclude_list()
+        
+        exclude_entry_frame = tk.Frame(exclude_frame, bg=self.BG_COLOR)
+        exclude_entry_frame.pack(fill='x')
+        
+        tk.Label(exclude_entry_frame, text="Pattern:", bg=self.BG_COLOR).pack(side='left')
+        exclude_entry = tk.Entry(exclude_entry_frame, width=25)
+        exclude_entry.pack(side='left', padx=5)
+        tk.Label(exclude_entry_frame, text="(e.g. *.log, backup_*)", font=('Arial', 8, 'italic'), 
+                fg='grey', bg=self.BG_COLOR).pack(side='left', padx=5)
+        
+        def add_exclude():
+            pattern = exclude_entry.get().strip()
+            if pattern and pattern not in self.config.get('exclude_patterns', []):
+                self.config['exclude_patterns'].append(pattern)
+                save_config(self.config)
+                if self.sorter:
+                    self.sorter.exclude_patterns = self.config['exclude_patterns']
+                refresh_exclude_list()
+                exclude_entry.delete(0, tk.END)
+                self._add_activity(f"Added exclude pattern: {pattern}")
+        
+        def remove_exclude():
+            sel = exclude_list.curselection()
+            if sel:
+                pattern = exclude_list.get(sel[0])
+                self.config['exclude_patterns'].remove(pattern)
+                save_config(self.config)
+                if self.sorter:
+                    self.sorter.exclude_patterns = self.config['exclude_patterns']
+                refresh_exclude_list()
+                self._add_activity(f"Removed exclude pattern: {pattern}")
+        
+        def reset_exclude():
+            self.config['exclude_patterns'] = DEFAULT_EXCLUDE_PATTERNS.copy()
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.exclude_patterns = self.config['exclude_patterns']
+            refresh_exclude_list()
+            self._add_activity("Reset exclude patterns to defaults")
+        
+        tk.Button(exclude_entry_frame, text="Add", command=add_exclude, bg=self.SUCCESS_COLOR, 
+                 fg='white', relief='flat').pack(side='left', padx=5)
+        tk.Button(exclude_entry_frame, text="Remove Selected", command=remove_exclude, 
+                 fg=self.DANGER_COLOR, relief='flat').pack(side='left', padx=5)
+        tk.Button(exclude_entry_frame, text="Reset", command=reset_exclude, relief='flat').pack(side='right')
+        
+        # === Tab 3: General ===
+        general_tab = tk.Frame(notebook, bg=self.BG_COLOR)
+        notebook.add(general_tab, text="⚙️ General")
+        
+        startup_frame = tk.LabelFrame(general_tab, text="Startup", padx=15, pady=15, bg=self.BG_COLOR)
+        startup_frame.pack(fill='x', padx=15, pady=15)
+        
         startup_var = tk.BooleanVar(value=self.config.get('run_at_startup', False))
         def toggle_startup():
             val = startup_var.get()
             self.config['run_at_startup'] = val
             save_config(self.config)
             self._update_autostart_file(val)
+            self._add_activity(f"Startup {'enabled' if val else 'disabled'}")
 
-        tk.Checkbutton(control_frame, text="Launch z-sort on system startup (Linux)", 
-                       variable=startup_var, command=toggle_startup).pack(side='left', padx=20)
+        tk.Checkbutton(startup_frame, text="Launch z-sort automatically on system startup (Linux)", 
+                       variable=startup_var, command=toggle_startup, bg=self.BG_COLOR).pack(anchor='w')
         
-        tk.Button(control_frame, text="Reset to Defaults", command=reset_defaults).pack(side='right')
+        stats_frame = tk.LabelFrame(general_tab, text="Statistics", padx=15, pady=15, bg=self.BG_COLOR)
+        stats_frame.pack(fill='x', padx=15, pady=10)
+        
+        cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
+        tk.Label(stats_frame, text=f"Total files sorted: {cleaned}", font=('Arial', 11, 'bold'), 
+                fg=self.SUCCESS_COLOR, bg=self.BG_COLOR).pack(anchor='w')
 
     def _show_onboarding(self) -> None:
         """Show a humorous onboarding experience for the digitally messy."""
@@ -360,22 +608,30 @@ Categories=Utility;
         for widget in self.root.winfo_children():
             widget.destroy()
 
-        # Container for the 'slides'
-        slide_frame = tk.Frame(self.root, padx=30, pady=20)
+        slide_frame = tk.Frame(self.root, padx=30, pady=20, bg=self.BG_COLOR)
         slide_frame.pack(fill='both', expand=True)
 
-        title_lbl = tk.Label(slide_frame, text="Welcome to z-sort 🧹", font=('Arial', 18, 'bold'), fg='#0078d4')
+        title_lbl = tk.Label(slide_frame, text="Welcome to z-sort 🧹", font=('Arial', 18, 'bold'), 
+                            fg=self.ACCENT_COLOR, bg=self.BG_COLOR)
         title_lbl.pack(pady=10)
 
         desc_var = tk.StringVar()
-        desc_lbl = tk.Label(slide_frame, textvariable=desc_var, font=('Arial', 11), wraplength=400, justify='center', height=6)
+        desc_lbl = tk.Label(slide_frame, textvariable=desc_var, font=('Arial', 11), wraplength=420, 
+                           justify='center', height=7, bg=self.BG_COLOR)
         desc_lbl.pack(pady=15)
 
-        # Onboarding content
         slides = [
-            ("Look, let's be honest. Your Downloads folder is a digital crime scene.\n\nI'm the janitor. I don't ask questions about why you have 400 unnamed PDFs, I just put them in the garbage... I mean, in 'Documents'."),
-            ("I follow the '3-Second Rule'.\n\nI won't touch your files until they stop growing for 3 whole seconds. I'm not lazy, I'm just making sure you're not moving a half-baked potato."),
-            ("Lastly, I'm a tray-dweller. When I'm done, I'll hide in your system tray.\n\nNo, I won't watch you through your webcam while you sleep. Janitors have lives too, you know.")
+            ("Look, let's be honest. Your Downloads folder is a digital crime scene.\n\n"
+             "I'm the janitor. I don't ask questions about why you have 400 unnamed PDFs, "
+             "I just put them in the garbage... I mean, in 'Documents'."),
+            ("🛡️ Download Protection\n\n"
+             "I'm smart enough to know when you're downloading something. I won't touch "
+             ".crdownload, .part files, or anything that's still growing. Your downloads are safe with me."),
+            ("⏸️ You're in Control\n\n"
+             "Need me to back off? Hit the Pause button. Want to exclude certain files? "
+             "Add patterns in Settings. I'm here to help, not to annoy."),
+            ("Lastly, I'm a tray-dweller. When I'm done, I'll hide in your system tray.\n\n"
+             "No, I won't watch you through your webcam while you sleep. Janitors have lives too, you know.")
         ]
         self._curr_slide = 0
         desc_var.set(slides[self._curr_slide])
@@ -385,43 +641,58 @@ Categories=Utility;
             if self._curr_slide < len(slides):
                 desc_var.set(slides[self._curr_slide])
                 if self._curr_slide == len(slides) - 1:
-                    next_btn.config(text="Alright, Sort My Life Out!", bg='#28a745', fg='white')
+                    next_btn.config(text="Alright, Sort My Life Out!", bg=self.SUCCESS_COLOR, fg='white')
             else:
-                # Onboarding complete
                 self.config['onboarding_done'] = True
                 save_config(self.config)
                 self._show_wizard()
 
-        next_btn = tk.Button(slide_frame, text="Tell Me More", command=next_slide, font=('Arial', 10, 'bold'), padx=20, pady=5)
+        next_btn = tk.Button(slide_frame, text="Tell Me More", command=next_slide, font=('Arial', 10, 'bold'), 
+                            padx=20, pady=5, relief='flat', cursor='hand2')
         next_btn.pack(pady=10)
         
-        # Signature
-        tk.Label(self.root, text="By Zeno ❤️", font=('Arial', 8, 'italic'), fg='grey').place(relx=0.02, rely=0.98, anchor='sw')
+        tk.Label(self.root, text="By Zeno ❤️", font=('Arial', 8, 'italic'), fg='grey', 
+                bg=self.BG_COLOR).place(relx=0.02, rely=0.98, anchor='sw')
 
     def _show_about(self) -> None:
         """Show the About dialog with Janitor's Statistics."""
         about_win = tk.Toplevel(self.root)
         about_win.title("About z-sort")
-        about_win.geometry("400x350")
+        about_win.geometry("420x400")
         about_win.resizable(False, False)
+        about_win.configure(bg=self.BG_COLOR)
         
-        tk.Label(about_win, text="z-sort ⚡", font=('Arial', 20, 'bold'), fg='#0078d4').pack(pady=15)
-        tk.Label(about_win, text="Version 1.0.0", font=('Arial', 9, 'italic')).pack()
+        tk.Label(about_win, text="z-sort ⚡", font=('Arial', 22, 'bold'), fg=self.ACCENT_COLOR, 
+                bg=self.BG_COLOR).pack(pady=15)
+        tk.Label(about_win, text="Version 2.0.0", font=('Arial', 9, 'italic'), bg=self.BG_COLOR).pack()
         
-        tk.Label(about_win, text="\nThe Digital Janitor for the Messy.\nDesigned and Built by Zeno.", font=('Arial', 11), wraplength=350).pack(pady=10)
+        tk.Label(about_win, text="The Digital Janitor for the Messy.\nNow with Download Protection!", 
+                font=('Arial', 11), wraplength=350, bg=self.BG_COLOR).pack(pady=10)
 
-        # Janitor's Report (Stats)
-        stats_frame = tk.LabelFrame(about_win, text="Janitor's Report", padx=10, pady=10)
+        stats_frame = tk.LabelFrame(about_win, text="Janitor's Report", padx=15, pady=15, bg=self.BG_COLOR)
         stats_frame.pack(fill='x', padx=30, pady=10)
         
         cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
-        tk.Label(stats_frame, text=f"Total Files Cleaned: {cleaned}", font=('Arial', 10, 'bold'), fg='#28a745').pack()
-        tk.Label(stats_frame, text="Status: Helping you live better.", font=('Arial', 8, 'italic')).pack()
+        tk.Label(stats_frame, text=f"Total Files Sorted: {cleaned}", font=('Arial', 11, 'bold'), 
+                fg=self.SUCCESS_COLOR, bg=self.BG_COLOR).pack()
+        
+        status_msg = "Paused" if self.paused_var.get() else "Actively watching"
+        tk.Label(stats_frame, text=f"Status: {status_msg}", font=('Arial', 9, 'italic'), 
+                bg=self.BG_COLOR).pack()
 
-        tk.Label(about_win, text="\nHello Humans! If you find me useful,\nplease consider giving me a ⭐️ on GitHub!\n", font=('Arial', 9, 'bold'), fg='#0078d4').pack(pady=5)
+        features_frame = tk.Frame(about_win, bg=self.BG_COLOR)
+        features_frame.pack(fill='x', padx=30, pady=10)
+        
+        features = ["🛡️ Download Protection", "⏸️ Pause/Resume", "📋 Activity Log", "🚫 Exclude Patterns"]
+        for feature in features:
+            tk.Label(features_frame, text=feature, font=('Arial', 9), bg=self.BG_COLOR, 
+                    fg='grey').pack(side='left', padx=8)
 
-        tk.Label(about_win, text="Licensed under the MIT License.", font=('Arial', 8)).pack(side='bottom', pady=10)
-        tk.Label(about_win, text="❤️", font=('Arial', 14), fg='#dc3545').pack(side='bottom')
+        tk.Label(about_win, text="Built with ❤️ by Zeno", font=('Arial', 9, 'bold'), 
+                fg=self.ACCENT_COLOR, bg=self.BG_COLOR).pack(pady=10)
+
+        tk.Label(about_win, text="Licensed under the MIT License.", font=('Arial', 8), 
+                bg=self.BG_COLOR).pack(side='bottom', pady=10)
 
     def _create_icon_image(self) -> Image.Image:
         size = 64
@@ -431,14 +702,24 @@ Categories=Utility;
         d.rectangle([(8, 10), (32, 30)], fill=(250, 189, 96, 255), outline='black')
         return img
 
+    def _tray_toggle_pause(self) -> None:
+        """Toggle pause from tray menu."""
+        self.paused_var.set(not self.paused_var.get())
+        self._toggle_pause()
+
+    def _get_pause_text(self, item) -> str:
+        return "Resume Sorting" if self.paused_var.get() else "Pause Sorting"
+
     def _run_tray(self) -> None:
         image = self._create_icon_image()
         menu = Menu(
             MenuItem('Open z-sort', self._show_window, default=True),
-            MenuItem('Advanced Settings', self._show_settings),
-            MenuItem('About z-sort...', self._show_about),
+            MenuItem(self._get_pause_text, self._tray_toggle_pause),
+            MenuItem('Settings', self._show_settings),
+            MenuItem('About', self._show_about),
             MenuItem('View Logs', lambda: os.system(f'xdg-open {LOG_FILE}' if sys.platform.startswith('linux') else f'start {LOG_FILE}')),
-            MenuItem('Stop & Exit', self._quit),
+            Menu.SEPARATOR,
+            MenuItem('Exit', self._quit),
         )
         self.tray_icon = Icon('z-sort', image, 'z-sort', menu)
         self.tray_icon.run()
