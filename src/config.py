@@ -105,6 +105,12 @@ def load_config() -> Dict[str, Any]:
         config['learned_extensions'] = {}  # User-taught unknown extensions
     if 'batch_notification_delay' not in config:
         config['batch_notification_delay'] = 5  # Seconds to batch notifications
+    if 'api_enabled' not in config:
+        config['api_enabled'] = False
+    if 'api_host' not in config:
+        config['api_host'] = '127.0.0.1'
+    if 'api_port' not in config:
+        config['api_port'] = 8742
     
     return config
 

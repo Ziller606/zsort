@@ -37,6 +37,12 @@ Designed to be unobtrusive and efficient, **z-sort** runs in your system tray wi
 *   **Desktop Notifications**: Get notified when files/folders are sorted (toggleable)
 *   **Configurable Wait Time**: Adjust the stability wait time (3-60 seconds) in settings
 
+### 🌐 REST API for AI Agents (v2.3 - NEW)
+*   **Full REST API**: Control z-sort programmatically from any application
+*   **Real-time Events**: Server-Sent Events (SSE) for live updates
+*   **OpenAPI Documentation**: Auto-generated docs at `/docs`
+*   **AI Agent Integration**: Perfect for MCP servers, automation tools, and AI ecosystems
+
 ### Core Features
 *   **Non-Blocking Stability Check**: Files are only moved after their size and modification time remain constant
 *   **Duplicate Hunter**: Automatically detects and renames files to avoid overwriting existing data
@@ -79,6 +85,47 @@ z-sort automatically skips files with these extensions:
 - General temp files: `.tmp`, `.temp`, `.incomplete`
 
 You can also add custom exclude patterns in Settings → Download Protection.
+
+## REST API for AI Agents
+
+Enable the API in Settings → General → API Server to integrate z-sort with AI agents and automation tools.
+
+### Quick Start
+```bash
+# Enable API in settings, then access:
+curl http://127.0.0.1:8742/api/status
+```
+
+### API Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/status` | GET | Get current sorter status |
+| `/api/ready` | GET | Get files ready to sort |
+| `/api/pending` | GET | Get files being checked |
+| `/api/sort/all` | POST | Sort all ready files |
+| `/api/sort/item?path=...` | POST | Sort specific file |
+| `/api/sort/skip?path=...` | POST | Skip a file |
+| `/api/pause` | POST | Pause sorting |
+| `/api/resume` | POST | Resume sorting |
+| `/api/history` | GET | Get move history |
+| `/api/events` | GET | SSE stream for real-time events |
+| `/api/config/destinations` | GET/PUT | Manage destination folders |
+| `/api/config/learn` | POST | Teach new file extensions |
+
+### Real-time Events (SSE)
+```javascript
+const events = new EventSource('http://127.0.0.1:8742/api/events');
+events.addEventListener('files_ready', (e) => {
+  console.log('Files ready:', JSON.parse(e.data));
+});
+events.addEventListener('move_complete', (e) => {
+  console.log('File moved:', JSON.parse(e.data));
+});
+```
+
+### OpenAPI Documentation
+Interactive API docs available at `http://127.0.0.1:8742/docs`
 
 ## Packaging & Self-Building
 

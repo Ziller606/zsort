@@ -90,12 +90,15 @@ class FileSorterApp:
         self.config = load_config()
         directory = self.config.get('directory')
         
+        self._api_thread: threading.Thread | None = None
+        
         self.paused_var.set(not self.config.get('sorting_enabled', True))
         
         if not self.config.get('onboarding_done', False):
             self._show_onboarding()
         elif directory:
             self._start_sorting(Path(directory))
+            self._start_api_if_enabled()
             self._show_welcome_greeting()
         else:
             self._show_wizard()
@@ -103,6 +106,29 @@ class FileSorterApp:
         self.root.protocol('WM_DELETE_WINDOW', self._hide_window)
         
         self._start_ui_updates()
+
+    def _start_api_if_enabled(self) -> None:
+        """Start the API server if enabled in config."""
+        if not self.config.get('api_enabled', False):
+            return
+        
+        if self._api_thread is not None and self._api_thread.is_alive():
+            return
+        
+        try:
+            from api_server import setup_api_callbacks, start_api_server_thread
+            
+            if self.sorter:
+                setup_api_callbacks(self.sorter, self.config)
+                
+                host = self.config.get('api_host', '127.0.0.1')
+                port = self.config.get('api_port', 8742)
+                self._api_thread = start_api_server_thread(host, port)
+                self._add_activity(f"🌐 API server started at http://{host}:{port}")
+        except ImportError as e:
+            logger.warning(f"API server not available: {e}")
+        except Exception as e:
+            logger.error(f"Failed to start API server: {e}")
 
     def _show_welcome_greeting(self) -> None:
         """Show a brief, adaptive greeting based on folder state, then hide."""
@@ -966,6 +992,54 @@ Categories=Utility;
 
         tk.Checkbutton(startup_frame, text="Launch z-sort automatically on system startup (Linux)", 
                        variable=startup_var, command=toggle_startup, bg=self.BG_COLOR).pack(anchor='w')
+        
+        api_frame = tk.LabelFrame(general_tab, text="API Server (for AI Agents)", padx=15, pady=10, bg=self.BG_COLOR)
+        api_frame.pack(fill='x', padx=15, pady=10)
+        
+        api_enabled_var = tk.BooleanVar(value=self.config.get('api_enabled', False))
+        api_host_var = tk.StringVar(value=self.config.get('api_host', '127.0.0.1'))
+        api_port_var = tk.IntVar(value=self.config.get('api_port', 8742))
+        
+        api_row1 = tk.Frame(api_frame, bg=self.BG_COLOR)
+        api_row1.pack(fill='x', pady=2)
+        
+        def toggle_api():
+            val = api_enabled_var.get()
+            self.config['api_enabled'] = val
+            save_config(self.config)
+            if val:
+                self._start_api_if_enabled()
+            else:
+                self._add_activity("API server disabled (restart to stop)")
+
+        tk.Checkbutton(api_row1, text="Enable REST API", variable=api_enabled_var,
+                      command=toggle_api, bg=self.BG_COLOR).pack(side='left')
+        
+        api_status = "Running" if (self._api_thread and self._api_thread.is_alive()) else "Stopped"
+        tk.Label(api_row1, text=f"Status: {api_status}", font=('Arial', 8, 'italic'),
+                fg=self.SUCCESS_COLOR if api_status == "Running" else 'grey', 
+                bg=self.BG_COLOR).pack(side='right')
+        
+        api_row2 = tk.Frame(api_frame, bg=self.BG_COLOR)
+        api_row2.pack(fill='x', pady=5)
+        
+        tk.Label(api_row2, text="Host:", bg=self.BG_COLOR).pack(side='left')
+        tk.Entry(api_row2, textvariable=api_host_var, width=15).pack(side='left', padx=5)
+        tk.Label(api_row2, text="Port:", bg=self.BG_COLOR).pack(side='left', padx=(10, 0))
+        tk.Entry(api_row2, textvariable=api_port_var, width=6).pack(side='left', padx=5)
+        
+        def save_api_config():
+            self.config['api_host'] = api_host_var.get()
+            self.config['api_port'] = api_port_var.get()
+            save_config(self.config)
+            messagebox.showinfo("Saved", "API settings saved. Restart to apply changes.")
+        
+        tk.Button(api_row2, text="Save", command=save_api_config, relief='flat', 
+                 bg='#e9ecef').pack(side='right')
+        
+        api_url = f"http://{self.config.get('api_host', '127.0.0.1')}:{self.config.get('api_port', 8742)}"
+        tk.Label(api_frame, text=f"API Docs: {api_url}/docs", font=('Arial', 8), 
+                fg='grey', bg=self.BG_COLOR).pack(anchor='w')
         
         stats_frame = tk.LabelFrame(general_tab, text="Statistics", padx=15, pady=10, bg=self.BG_COLOR)
         stats_frame.pack(fill='x', padx=15, pady=10)
