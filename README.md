@@ -2,17 +2,28 @@
 
 **z-sort** is a lightweight, high-performance file-sorting utility for Windows and Linux. It monitors a directory and automatically organizes incoming files into folders (Videos, Images, Documents, etc.) based on their extensions.
 
-Designed to be unobtrusive and efficient, **z-sort** runs in your system tray and uses a non-blocking stability check to ensure your files are never moved while they are still being written or downloaded.
+Designed to be unobtrusive and efficient, **z-sort** runs in your system tray with **download protection** to ensure your files are never moved while they are still being downloaded.
 
 ## Key Features
 
-*   **Non-Blocking Stability Check**: Monitors multiple files simultaneously. Files are only moved after their size remains constant for 3 seconds.
-*   **Duplicate Hunter**: Automatically detects and renames files to avoid overwriting existing data.
-*   **Janitor's Report**: Tracks exactly how many files have been cleaned up in the "About" section.
-*   **Sassy Onboarding**: A brief, humorous introduction for new users.
-*   **System Tray Integration**: Stay organized without the clutter. Access settings, logs, and controls directly from the tray.
-*   **Advanced Settings Dashboard**: Customize your folder mapping (extension map) with a professional table interface.
-*   **Autostart Support**: Toggle "Run at Startup" directly from the settings (Linux).
+### 🛡️ Download Protection (v2.0)
+*   **Smart Download Detection**: Automatically detects and skips active downloads (`.crdownload`, `.part`, `.download`, torrent files, etc.)
+*   **Modification Time Tracking**: Monitors both file size AND modification time for more accurate stability detection
+*   **Progressive Wait Times**: Larger files get longer wait times (5-30 seconds) to ensure they're truly complete
+*   **Exclude Patterns**: Define custom patterns (e.g., `*.log`, `backup_*`) for files that should never be sorted
+
+### ⏸️ User Control
+*   **Pause/Resume**: Temporarily pause sorting from the main window or system tray
+*   **Activity Log**: See real-time activity of what's being sorted or skipped
+*   **Configurable Wait Time**: Adjust the stability wait time (3-60 seconds) in settings
+
+### Core Features
+*   **Non-Blocking Stability Check**: Files are only moved after their size and modification time remain constant
+*   **Duplicate Hunter**: Automatically detects and renames files to avoid overwriting existing data
+*   **Janitor's Report**: Tracks exactly how many files have been cleaned up
+*   **System Tray Integration**: Access settings, pause/resume, and controls directly from the tray
+*   **Advanced Settings Dashboard**: Customize folder mappings with a tabbed settings interface
+*   **Autostart Support**: Toggle "Run at Startup" directly from settings (Linux)
 
 ## Installation
 
@@ -31,22 +42,33 @@ Designed to be unobtrusive and efficient, **z-sort** runs in your system tray an
 
 Launch the application:
 ```bash
+cd src
 python z_sort.py
 ```
 
-*   **First Run**: You will be prompted to select a directory to watch and see the "Sassy Janitor" onboarding.
-*   **Advanced Settings**: Right-click the tray icon and select **Advanced Settings** to manage extensions.
-*   **About**: See the "Janitor's Report" to see how many files you've cleaned up.
+*   **First Run**: You will be prompted to select a directory to watch and see the onboarding.
+*   **Pause Sorting**: Check the "Pause" checkbox or use the tray menu to temporarily stop sorting.
+*   **Settings**: Click "Settings" to manage extensions, exclude patterns, and download protection options.
+*   **Activity Log**: The main window shows real-time activity of sorted and skipped files.
+
+## Download Protection Details
+
+z-sort automatically skips files with these extensions:
+- Browser downloads: `.crdownload`, `.part`, `.partial`, `.download`, `.opdownload`
+- Torrent clients: `.!ut`, `.bc!`, `.aria2`, `.td`
+- General temp files: `.tmp`, `.temp`, `.incomplete`
+
+You can also add custom exclude patterns in Settings → Download Protection.
 
 ## Packaging & Self-Building
 
-For those who want to build the standalone executable themselves (to customize icons or features), please see the [BUILDING.md](BUILDING.md) guide.
+For those who want to build the standalone executable themselves, please see the [BUILDING.md](docs/BUILDING.md) guide.
 
-To create the Linux binary right now:
+To create the Linux binary:
 ```bash
 pyinstaller z_sort.spec
 ```
-Your "one-click" executable will appear in the `dist/` folder.
+Your executable will appear in the `dist/` folder.
 
 ## License
 
