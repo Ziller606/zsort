@@ -57,12 +57,18 @@ class _EventHandler(FileSystemEventHandler):
         self._sorter = sorter
 
     def on_created(self, event: FileCreatedEvent) -> None:
-        if not event.is_directory:
-            self._sorter.handle_file(Path(event.src_path))
+        path = Path(event.src_path)
+        if event.is_directory:
+            self._sorter.handle_folder(path)
+        else:
+            self._sorter.handle_file(path)
 
     def on_moved(self, event: FileMovedEvent) -> None:
-        if not event.is_directory:
-            self._sorter.handle_file(Path(event.dest_path))
+        path = Path(event.dest_path)
+        if event.is_directory:
+            self._sorter.handle_folder(path)
+        else:
+            self._sorter.handle_file(path)
 
 
 class FileSorter:
@@ -70,10 +76,12 @@ class FileSorter:
 
     Uses a background thread to check for file stability (non-blocking).
     Includes protection against moving active downloads.
+    Supports sorting entire folders based on their dominant content type.
     """
 
     MIN_WAIT_SECONDS = 5
     MAX_WAIT_SECONDS = 30
+    FOLDER_WAIT_SECONDS = 10
     SIZE_THRESHOLD_MB = 100
 
     def __init__(
@@ -82,24 +90,30 @@ class FileSorter:
         extension_map: Dict[str, List[str]],
         wait_seconds: int = 5,
         exclude_patterns: Optional[List[str]] = None,
+        sort_folders: bool = True,
+        notifications_enabled: bool = True,
     ) -> None:
         self.directory = directory
         self.extension_map = extension_map
         self.base_wait_seconds = max(wait_seconds, self.MIN_WAIT_SECONDS)
         self.exclude_patterns = exclude_patterns or []
+        self.sort_folders = sort_folders
+        self.notifications_enabled = notifications_enabled
         self._observer: Optional[Observer] = None
         
         self._paused = False
         self._paused_lock = threading.Lock()
         
         self._pending_files: Dict[Path, Tuple[int, float, float]] = {}
+        self._pending_folders: Dict[Path, Tuple[float, float]] = {}
         self._pending_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
         
-        self.on_move_complete: Optional[Callable[[], None]] = None
+        self.on_move_complete: Optional[Callable[[str, str, bool], None]] = None
         self.on_file_skipped: Optional[Callable[[Path, str], None]] = None
         self.on_status_change: Optional[Callable[[str], None]] = None
+        self.on_notification: Optional[Callable[[str, str], None]] = None
 
     def start(self) -> None:
         """Start watching the directory and the stability monitor thread."""
@@ -158,9 +172,11 @@ class FileSorter:
         logger.info("Stopped monitoring.")
 
     def sort_existing(self) -> None:
-        """Queue any files that already exist in the directory (excluding temp/download files)."""
-        count = 0
+        """Queue any files/folders that already exist in the directory."""
+        file_count = 0
+        folder_count = 0
         skipped = 0
+        
         for entry in self.directory.iterdir():
             if entry.is_file():
                 if self._is_temp_or_download(entry):
@@ -168,11 +184,24 @@ class FileSorter:
                     logger.debug(f"Skipped temp/download file: {entry.name}")
                     continue
                 self.handle_file(entry)
-                count += 1
-        if count > 0:
-            logger.info(f"Queued {count} existing files for sorting.")
+                file_count += 1
+            elif entry.is_dir() and self.sort_folders:
+                if not self._is_category_folder(entry):
+                    self.handle_folder(entry)
+                    folder_count += 1
+        
+        if file_count > 0:
+            logger.info(f"Queued {file_count} existing files for sorting.")
+        if folder_count > 0:
+            logger.info(f"Queued {folder_count} existing folders for sorting.")
         if skipped > 0:
             logger.info(f"Skipped {skipped} temp/download files.")
+
+    def _is_category_folder(self, folder_path: Path) -> bool:
+        """Check if a folder is one of our category folders (shouldn't be sorted)."""
+        categories = set(self.extension_map.keys())
+        categories.add('Unknown')
+        return folder_path.name in categories
 
     def _is_temp_or_download(self, file_path: Path) -> bool:
         """Check if a file is likely an in-progress download or temp file."""
@@ -241,10 +270,101 @@ class FileSorter:
         except FileNotFoundError:
             pass
 
+    def handle_folder(self, folder_path: Path) -> None:
+        """Add a folder to the pending queue for sorting."""
+        if not self.sort_folders:
+            return
+        
+        if not folder_path.is_dir():
+            return
+        
+        if folder_path.parent != self.directory:
+            return
+        
+        if self._is_category_folder(folder_path):
+            return
+        
+        if self._matches_exclude_pattern(folder_path):
+            logger.debug(f"Skipping excluded folder: {folder_path.name}")
+            if self.on_file_skipped:
+                self.on_file_skipped(folder_path, "Matches exclude pattern")
+            return
+        
+        if self._folder_has_active_downloads(folder_path):
+            logger.debug(f"Skipping folder with active downloads: {folder_path.name}")
+            if self.on_file_skipped:
+                self.on_file_skipped(folder_path, "Contains active downloads")
+            return
+        
+        try:
+            mtime = self._get_folder_latest_mtime(folder_path)
+            with self._pending_lock:
+                self._pending_folders[folder_path] = (mtime, time.time())
+        except (FileNotFoundError, PermissionError):
+            pass
+
+    def _folder_has_active_downloads(self, folder_path: Path) -> bool:
+        """Check if folder contains any active download files."""
+        try:
+            for item in folder_path.rglob('*'):
+                if item.is_file() and self._is_temp_or_download(item):
+                    return True
+        except (PermissionError, OSError):
+            pass
+        return False
+
+    def _get_folder_latest_mtime(self, folder_path: Path) -> float:
+        """Get the most recent modification time of any file in the folder."""
+        latest = folder_path.stat().st_mtime
+        try:
+            for item in folder_path.rglob('*'):
+                if item.is_file():
+                    mtime = item.stat().st_mtime
+                    if mtime > latest:
+                        latest = mtime
+        except (PermissionError, OSError):
+            pass
+        return latest
+
+    def _analyze_folder_content(self, folder_path: Path) -> str:
+        """Analyze folder contents and determine the dominant category."""
+        category_counts: Dict[str, int] = {}
+        category_sizes: Dict[str, int] = {}
+        
+        try:
+            for item in folder_path.rglob('*'):
+                if item.is_file():
+                    ext = item.suffix.lower().lstrip('.')
+                    size = item.stat().st_size
+                    
+                    category = 'Unknown'
+                    for cat, extensions in self.extension_map.items():
+                        if ext in extensions:
+                            category = cat
+                            break
+                    
+                    category_counts[category] = category_counts.get(category, 0) + 1
+                    category_sizes[category] = category_sizes.get(category, 0) + size
+        except (PermissionError, OSError):
+            pass
+        
+        if not category_sizes:
+            return 'Unknown'
+        
+        primary_categories = {'Videos', 'Audio', 'Images', 'Programs'}
+        for cat in primary_categories:
+            if cat in category_sizes:
+                total_size = sum(category_sizes.values())
+                if category_sizes[cat] > total_size * 0.5:
+                    return cat
+        
+        return max(category_sizes, key=category_sizes.get)
+
     def _monitor_pending(self) -> None:
-        """Background loop that checks for file stability and moves files."""
+        """Background loop that checks for file/folder stability and moves them."""
         while not self._stop_event.is_set():
             files_to_move = []
+            folders_to_move = []
             
             if self.paused:
                 time.sleep(1)
@@ -252,6 +372,7 @@ class FileSorter:
             
             with self._pending_lock:
                 current_time = time.time()
+                
                 for path, (last_size, last_mtime, tracked_since) in list(self._pending_files.items()):
                     try:
                         if not path.exists():
@@ -279,9 +400,33 @@ class FileSorter:
                             self._pending_files[path] = (current_size, current_mtime, current_time)
                     except (FileNotFoundError, PermissionError):
                         del self._pending_files[path]
+                
+                for path, (last_mtime, tracked_since) in list(self._pending_folders.items()):
+                    try:
+                        if not path.exists():
+                            del self._pending_folders[path]
+                            continue
+                        
+                        if self._folder_has_active_downloads(path):
+                            self._pending_folders[path] = (last_mtime, current_time)
+                            continue
+                        
+                        current_mtime = self._get_folder_latest_mtime(path)
+                        
+                        if current_mtime == last_mtime:
+                            if current_time - tracked_since >= self.FOLDER_WAIT_SECONDS:
+                                folders_to_move.append(path)
+                                del self._pending_folders[path]
+                        else:
+                            self._pending_folders[path] = (current_mtime, current_time)
+                    except (FileNotFoundError, PermissionError):
+                        del self._pending_folders[path]
             
             for path in files_to_move:
                 self._process_move(path)
+            
+            for path in folders_to_move:
+                self._process_folder_move(path)
                 
             time.sleep(0.5)
 
@@ -316,13 +461,49 @@ class FileSorter:
             
             if self.on_move_complete:
                 try:
-                    self.on_move_complete(file_path.name, target_category)
+                    self.on_move_complete(file_path.name, target_category, False)
                 except TypeError:
                     self.on_move_complete()
+            
+            if self.notifications_enabled and self.on_notification:
+                self.on_notification("File Sorted", f"{file_path.name} → {target_category}/")
         except Exception as e:
             logger.error(f"Failed to move {file_path.name}: {e}")
+
+    def _process_folder_move(self, folder_path: Path) -> None:
+        """Analyze folder contents and move the entire folder to appropriate category."""
+        target_category = self._analyze_folder_content(folder_path)
+        
+        dest_dir = self.directory / target_category
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        
+        dest_path = dest_dir / folder_path.name
+        
+        if dest_path.exists():
+            logger.warning(f"Duplicate folder detected: '{folder_path.name}'. Renaming.")
+            base = folder_path.name
+            counter = 1
+            while dest_path.exists():
+                dest_path = dest_dir / f"{base}_{counter}"
+                counter += 1
+
+        try:
+            shutil.move(str(folder_path), str(dest_path))
+            file_count = sum(1 for _ in dest_path.rglob('*') if _.is_file())
+            logger.info(f"Moved folder: {folder_path.name}/ ({file_count} files) -> {target_category}/")
+            
+            if self.on_move_complete:
+                try:
+                    self.on_move_complete(f"{folder_path.name}/ ({file_count} files)", target_category, True)
+                except TypeError:
+                    self.on_move_complete()
+            
+            if self.notifications_enabled and self.on_notification:
+                self.on_notification("Folder Sorted", f"{folder_path.name}/ ({file_count} files) → {target_category}/")
+        except Exception as e:
+            logger.error(f"Failed to move folder {folder_path.name}: {e}")
 
     @property
     def pending_count(self) -> int:
         with self._pending_lock:
-            return len(self._pending_files)
+            return len(self._pending_files) + len(self._pending_folders)

@@ -72,13 +72,17 @@ def load_config() -> Dict[str, Any]:
     if 'directory' not in config:
         config['directory'] = None
     if 'stats' not in config:
-        config['stats'] = {'total_cleaned': 0}
+        config['stats'] = {'total_cleaned': 0, 'folders_cleaned': 0}
     if 'exclude_patterns' not in config:
         config['exclude_patterns'] = DEFAULT_EXCLUDE_PATTERNS.copy()
     if 'wait_seconds' not in config:
         config['wait_seconds'] = 5
     if 'sorting_enabled' not in config:
         config['sorting_enabled'] = True
+    if 'sort_folders' not in config:
+        config['sort_folders'] = True
+    if 'notifications_enabled' not in config:
+        config['notifications_enabled'] = True
     
     return config
 

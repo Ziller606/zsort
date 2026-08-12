@@ -318,20 +318,33 @@ Categories=Utility;
         ext_map = self.config.get('extension_map')
         exclude_patterns = self.config.get('exclude_patterns', [])
         wait_seconds = self.config.get('wait_seconds', 5)
+        sort_folders = self.config.get('sort_folders', True)
+        notifications_enabled = self.config.get('notifications_enabled', True)
         
         self.sorter = FileSorter(
             directory=path,
             extension_map=ext_map,
             wait_seconds=wait_seconds,
             exclude_patterns=exclude_patterns,
+            sort_folders=sort_folders,
+            notifications_enabled=notifications_enabled,
         )
         self.sorter.on_move_complete = self._on_file_moved
         self.sorter.on_file_skipped = self._on_file_skipped
         self.sorter.on_status_change = self._on_status_change
+        self.sorter.on_notification = self._show_notification
         self.sorter.start()
         
         if self.paused_var.get():
             self.sorter.pause()
+
+    def _show_notification(self, title: str, message: str) -> None:
+        """Show desktop notification."""
+        if self.config.get('notifications_enabled', True):
+            try:
+                notification.notify(title=f'z-sort: {title}', message=message, timeout=3)
+            except Exception as e:
+                logger.debug(f"Notification failed: {e}")
 
     def _on_file_skipped(self, file_path, reason: str) -> None:
         """Called when a file is skipped (download or excluded)."""
@@ -356,14 +369,21 @@ Categories=Utility;
             self._add_activity("Sorting resumed by user")
         save_config(self.config)
 
-    def _on_file_moved(self, filename: str = "", category: str = "") -> None:
-        """Update global stats when a file is moved."""
+    def _on_file_moved(self, filename: str = "", category: str = "", is_folder: bool = False) -> None:
+        """Update global stats when a file or folder is moved."""
         if 'stats' not in self.config:
-            self.config['stats'] = {'total_cleaned': 0}
-        self.config['stats']['total_cleaned'] += 1
+            self.config['stats'] = {'total_cleaned': 0, 'folders_cleaned': 0}
+        
+        if is_folder:
+            self.config['stats']['folders_cleaned'] = self.config['stats'].get('folders_cleaned', 0) + 1
+            if filename:
+                self._add_activity(f"📁 Sorted folder: {filename} → {category}/")
+        else:
+            self.config['stats']['total_cleaned'] += 1
+            if filename:
+                self._add_activity(f"📄 Sorted: {filename} → {category}/")
+        
         save_config(self.config)
-        if filename:
-            self._add_activity(f"Sorted: {filename} → {category}/")
 
     def _show_settings(self) -> None:
         """Show advanced dashboard to manage extension mappings and safety settings."""
@@ -581,8 +601,41 @@ Categories=Utility;
         general_tab = tk.Frame(notebook, bg=self.BG_COLOR)
         notebook.add(general_tab, text="⚙️ General")
         
-        startup_frame = tk.LabelFrame(general_tab, text="Startup", padx=15, pady=15, bg=self.BG_COLOR)
-        startup_frame.pack(fill='x', padx=15, pady=15)
+        behavior_frame = tk.LabelFrame(general_tab, text="Sorting Behavior", padx=15, pady=10, bg=self.BG_COLOR)
+        behavior_frame.pack(fill='x', padx=15, pady=10)
+        
+        sort_folders_var = tk.BooleanVar(value=self.config.get('sort_folders', True))
+        def toggle_sort_folders():
+            val = sort_folders_var.get()
+            self.config['sort_folders'] = val
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.sort_folders = val
+            self._add_activity(f"Folder sorting {'enabled' if val else 'disabled'}")
+
+        tk.Checkbutton(behavior_frame, text="Sort folders based on their contents (keeps files together)", 
+                       variable=sort_folders_var, command=toggle_sort_folders, bg=self.BG_COLOR).pack(anchor='w', pady=2)
+        tk.Label(behavior_frame, text="When enabled, folders (like torrent downloads) are moved as a whole\n"
+                "to the category matching their dominant file type.", 
+                font=('Arial', 8, 'italic'), fg='grey', bg=self.BG_COLOR, justify='left').pack(anchor='w', padx=20)
+        
+        notifications_frame = tk.LabelFrame(general_tab, text="Notifications", padx=15, pady=10, bg=self.BG_COLOR)
+        notifications_frame.pack(fill='x', padx=15, pady=10)
+        
+        notifications_var = tk.BooleanVar(value=self.config.get('notifications_enabled', True))
+        def toggle_notifications():
+            val = notifications_var.get()
+            self.config['notifications_enabled'] = val
+            save_config(self.config)
+            if self.sorter:
+                self.sorter.notifications_enabled = val
+            self._add_activity(f"Notifications {'enabled' if val else 'disabled'}")
+
+        tk.Checkbutton(notifications_frame, text="Show desktop notifications when files/folders are sorted", 
+                       variable=notifications_var, command=toggle_notifications, bg=self.BG_COLOR).pack(anchor='w')
+        
+        startup_frame = tk.LabelFrame(general_tab, text="Startup", padx=15, pady=10, bg=self.BG_COLOR)
+        startup_frame.pack(fill='x', padx=15, pady=10)
         
         startup_var = tk.BooleanVar(value=self.config.get('run_at_startup', False))
         def toggle_startup():
@@ -595,12 +648,15 @@ Categories=Utility;
         tk.Checkbutton(startup_frame, text="Launch z-sort automatically on system startup (Linux)", 
                        variable=startup_var, command=toggle_startup, bg=self.BG_COLOR).pack(anchor='w')
         
-        stats_frame = tk.LabelFrame(general_tab, text="Statistics", padx=15, pady=15, bg=self.BG_COLOR)
+        stats_frame = tk.LabelFrame(general_tab, text="Statistics", padx=15, pady=10, bg=self.BG_COLOR)
         stats_frame.pack(fill='x', padx=15, pady=10)
         
-        cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
-        tk.Label(stats_frame, text=f"Total files sorted: {cleaned}", font=('Arial', 11, 'bold'), 
+        files_cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
+        folders_cleaned = self.config.get('stats', {}).get('folders_cleaned', 0)
+        tk.Label(stats_frame, text=f"Files sorted: {files_cleaned}", font=('Arial', 10, 'bold'), 
                 fg=self.SUCCESS_COLOR, bg=self.BG_COLOR).pack(anchor='w')
+        tk.Label(stats_frame, text=f"Folders sorted: {folders_cleaned}", font=('Arial', 10, 'bold'), 
+                fg=self.ACCENT_COLOR, bg=self.BG_COLOR).pack(anchor='w')
 
     def _show_onboarding(self) -> None:
         """Show a humorous onboarding experience for the digitally messy."""
@@ -627,9 +683,12 @@ Categories=Utility;
             ("🛡️ Download Protection\n\n"
              "I'm smart enough to know when you're downloading something. I won't touch "
              ".crdownload, .part files, or anything that's still growing. Your downloads are safe with me."),
+            ("📁 Smart Folder Sorting\n\n"
+             "Got a torrent with a movie and subtitles? A game folder with multiple files? "
+             "I'll keep them together and move the whole folder to the right category."),
             ("⏸️ You're in Control\n\n"
-             "Need me to back off? Hit the Pause button. Want to exclude certain files? "
-             "Add patterns in Settings. I'm here to help, not to annoy."),
+             "Need me to back off? Hit Pause. Want notifications? Toggle them in Settings. "
+             "I'm here to help, not to annoy."),
             ("Lastly, I'm a tray-dweller. When I'm done, I'll hide in your system tray.\n\n"
              "No, I won't watch you through your webcam while you sleep. Janitors have lives too, you know.")
         ]
@@ -672,9 +731,12 @@ Categories=Utility;
         stats_frame = tk.LabelFrame(about_win, text="Janitor's Report", padx=15, pady=15, bg=self.BG_COLOR)
         stats_frame.pack(fill='x', padx=30, pady=10)
         
-        cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
-        tk.Label(stats_frame, text=f"Total Files Sorted: {cleaned}", font=('Arial', 11, 'bold'), 
+        files_cleaned = self.config.get('stats', {}).get('total_cleaned', 0)
+        folders_cleaned = self.config.get('stats', {}).get('folders_cleaned', 0)
+        tk.Label(stats_frame, text=f"Files Sorted: {files_cleaned}", font=('Arial', 11, 'bold'), 
                 fg=self.SUCCESS_COLOR, bg=self.BG_COLOR).pack()
+        tk.Label(stats_frame, text=f"Folders Sorted: {folders_cleaned}", font=('Arial', 10), 
+                fg=self.ACCENT_COLOR, bg=self.BG_COLOR).pack()
         
         status_msg = "Paused" if self.paused_var.get() else "Actively watching"
         tk.Label(stats_frame, text=f"Status: {status_msg}", font=('Arial', 9, 'italic'), 
@@ -683,7 +745,7 @@ Categories=Utility;
         features_frame = tk.Frame(about_win, bg=self.BG_COLOR)
         features_frame.pack(fill='x', padx=30, pady=10)
         
-        features = ["🛡️ Download Protection", "⏸️ Pause/Resume", "📋 Activity Log", "🚫 Exclude Patterns"]
+        features = ["🛡️ Downloads", "📁 Folders", "🔔 Notifications", "⏸️ Pause"]
         for feature in features:
             tk.Label(features_frame, text=feature, font=('Arial', 9), bg=self.BG_COLOR, 
                     fg='grey').pack(side='left', padx=8)

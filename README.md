@@ -12,9 +12,16 @@ Designed to be unobtrusive and efficient, **z-sort** runs in your system tray wi
 *   **Progressive Wait Times**: Larger files get longer wait times (5-30 seconds) to ensure they're truly complete
 *   **Exclude Patterns**: Define custom patterns (e.g., `*.log`, `backup_*`) for files that should never be sorted
 
+### 📁 Smart Folder Sorting (v2.1)
+*   **Keep Files Together**: Folders (like torrent downloads) are moved as a whole unit - files inside stay together
+*   **Content Analysis**: Folders are categorized based on their dominant file type (e.g., a folder with .mkv + .srt files → Videos)
+*   **Nested File Protection**: Files inside subfolders are NEVER touched individually - only the parent folder moves
+*   **Active Download Detection**: Folders containing any active downloads are skipped until complete
+
 ### ⏸️ User Control
 *   **Pause/Resume**: Temporarily pause sorting from the main window or system tray
 *   **Activity Log**: See real-time activity of what's being sorted or skipped
+*   **Desktop Notifications**: Get notified when files/folders are sorted (toggleable)
 *   **Configurable Wait Time**: Adjust the stability wait time (3-60 seconds) in settings
 
 ### Core Features
